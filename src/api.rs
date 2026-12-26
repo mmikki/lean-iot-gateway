@@ -1,0 +1,158 @@
+//! The HTTP interface: for the back end, and for the other nodes.
+
+use crate::access::{Caller, Right};
+use crate::node::{Down, Node, Outcome};
+use crate::store::{self, Decision};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use bytes::Bytes;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type App = State<Arc<Node>>;
+type Who = Extension<Arc<Caller>>;
+type Failure = (StatusCode, String);
+
+fn bad(why: impl ToString) -> Failure {
+    (StatusCode::BAD_REQUEST, why.to_string())
+}
+
+fn failed(e: store::Error) -> Failure {
+    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// JSON whatever the Content-Type says, so that a caller can't get it wrong.
+fn parse<T: DeserializeOwned>(body: Bytes) -> Result<T, Failure> {
+    serde_json::from_slice(&body).map_err(bad)
+}
+
+#[derive(Deserialize)]
+struct Order {
+    client: String,
+    topic: String,
+    payload: Option<String>,
+    payload_b64: Option<String>,
+}
+
+async fn publish(State(node): App, Extension(caller): Who, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
+    let orders: Vec<Order> = parse(body)?;
+    let read = |x: Order| {
+        let topic = format!("c2d/{}/{}", x.client, x.topic);
+        if x.client.is_empty()
+            || x.topic.is_empty()
+            || x.client.contains('/')
+            || topic.contains(['+', '#', '\0'])
+            || topic.len() > 65535
+        {
+            return Err(bad("bad client or topic"));
+        }
+        let right = Right::to_send(&x.topic);
+        if !caller.may(right) {
+            return Err(forbidden(&node, &caller, right)); // and nothing of the batch is sent
+        }
+        let payload = match (x.payload_b64, x.payload) {
+            (Some(b), _) => BASE64_STANDARD.decode(b).map_err(bad)?,
+            (None, Some(text)) => text.into_bytes(),
+            _ => return Err(bad("no payload")),
+        };
+        Ok(Down { client: x.client, topic, payload })
+    };
+    let messages = orders.into_iter().map(read).collect::<Result<_, _>>()?;
+    node.publish(messages).await.map(Json).map_err(failed)
+}
+
+async fn messages(
+    State(node): App,
+    Path(client): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<Value>>, Failure> {
+    let limit = q.get("limit").map_or(Ok(20), |x| x.parse()).map_err(bad)?;
+    if !(1..=1000).contains(&limit) {
+        return Err(bad("limit: 1 to 1000"));
+    }
+    let rows = node.store.messages(&client, limit).await.map_err(failed)?;
+    Ok(Json(rows.into_iter().map(|(id, topic, payload, at)| {
+        json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode(payload), "at": at})
+    }).collect()))
+}
+
+async fn client(State(node): App, Path(client): Path<String>) -> Result<Json<Value>, Failure> {
+    let owners = node.store.owners(&[&client]).await.map_err(failed)?;
+    Ok(Json(json!({"client": client, "node": owners.get(&client)})))
+}
+
+/// Release, hold, shut out or let in. The database keeps who did it.
+async fn decide(node: Arc<Node>, caller: Arc<Caller>, client: String, d: Decision) -> Result<Json<Value>, Failure> {
+    node.store.decide(&caller.name, &client, d).await.map_err(failed)?;
+    Ok(Json(match d {
+        Decision::Release | Decision::Hold => json!({"released": d == Decision::Release}),
+        Decision::ShutOut | Decision::LetIn => json!({"blocked": d == Decision::ShutOut}),
+    }))
+}
+
+async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
+    let body: Vec<(String, String, String)> = parse(body)?;
+    let read = |(client, topic, payload)| Ok(Down { client, topic, payload: hex::decode::<String>(payload).map_err(bad)? });
+    let messages = body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?;
+    node.deliver(&messages).await.map(Json).map_err(failed)
+}
+
+async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Failure> {
+    node.take_over(&parse::<Vec<Uuid>>(body)?);
+    Ok(Json([]))
+}
+
+fn forbidden(node: &Node, caller: &Caller, right: Right) -> Failure {
+    node.count("http_forbidden", 1);
+    eprintln!("refused: {} has no right to {}", caller.name, right.name());
+    (StatusCode::FORBIDDEN, format!("this needs the right `{}`", right.name()))
+}
+
+/// Before anything of the body is read.
+async fn check(State((node, right)): State<(Arc<Node>, Option<Right>)>, mut request: Request, next: Next) -> Response {
+    let token = request.headers().get(AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer "));
+    let Some(caller) = token.and_then(|t| node.access.find(t)) else {
+        node.unauthenticated();
+        return (StatusCode::UNAUTHORIZED, [(WWW_AUTHENTICATE, "Bearer")], "this needs a token").into_response();
+    };
+    if let Some(right) = right
+        && !caller.may(right)
+    {
+        return forbidden(&node, &caller, right).into_response();
+    }
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+/// The back end's side. docs/security.md says why the rights are cut like this.
+pub fn api(node: Arc<Node>) -> Router {
+    let with = |right| from_fn_with_state((node.clone(), Some(right)), check);
+    let decision = |d| async move |State(n): App, Extension(who): Who, Path(c): Path<String>| decide(n, who, c, d).await;
+    let ready = async |State(node): App| if node.stopping() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
+    Router::new()
+        // The right depends on each message's topic.
+        .route("/publish", post(publish).route_layer(from_fn_with_state((node.clone(), None), check)))
+        .route("/messages/{client}", get(messages).route_layer(with(Right::Read)))
+        .route("/clients/{client}", get(client).route_layer(with(Right::Observe)))
+        .route("/stats", get(async |State(n): App| Json(n.stats())).route_layer(with(Right::Observe)))
+        // What makes a device safer needs less than what gives it more.
+        .route("/released/{client}", put(decision(Decision::Release)).route_layer(with(Right::Release)))
+        .route("/released/{client}", delete(decision(Decision::Hold)).route_layer(with(Right::Restrict)))
+        .route("/blocked/{client}", put(decision(Decision::ShutOut)).route_layer(with(Right::Restrict)))
+        .route("/blocked/{client}", delete(decision(Decision::LetIn)).route_layer(with(Right::Release)))
+        .route("/internal/deliver", post(deliver).route_layer(with(Right::Node)))
+        .route("/internal/taken-over", post(taken_over).route_layer(with(Right::Node)))
+        .route("/ready", get(ready)) // for load balancers, which have no token
+        .layer(DefaultBodyLimit::max(64 << 20))
+        .with_state(node)
+}

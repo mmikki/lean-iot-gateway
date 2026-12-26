@@ -1,6 +1,8 @@
-//! The gateway: its settings, its HTTP interface, and the loop that takes connections.
+//! The gateway: its settings, and the loop that takes connections.
 #![forbid(unsafe_code)]
 
+mod access;
+mod api;
 mod codec;
 mod device;
 mod limits;
@@ -11,157 +13,80 @@ mod store;
 mod tests;
 mod tls;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
-use axum::routing::{get, post, put};
-use axum::{Json, Router};
-use base64::{Engine, prelude::BASE64_STANDARD};
-use bytes::Bytes;
-use node::{Down, Node, Outcome};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use node::{Node, Settings};
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::signal::unix::{SignalKind, signal};
-use uuid::Uuid;
-
-type App = State<Arc<Node>>;
-type Failure = (StatusCode, String);
-
-fn bad(why: impl ToString) -> Failure {
-    (StatusCode::BAD_REQUEST, why.to_string())
-}
-
-fn failed(e: store::Error) -> Failure {
-    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-}
-
-/// JSON whatever the Content-Type says, so that a caller can't get it wrong.
-fn parse<T: DeserializeOwned>(body: Bytes) -> Result<T, Failure> {
-    serde_json::from_slice(&body).map_err(bad)
-}
-
-#[derive(Deserialize)]
-struct Order {
-    client: String,
-    topic: String,
-    payload: Option<String>,
-    payload_b64: Option<String>,
-}
-
-async fn publish(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
-    let orders: Vec<Order> = parse(body)?;
-    let read = |x: Order| {
-        let topic = format!("c2d/{}/{}", x.client, x.topic);
-        if x.client.is_empty()
-            || x.topic.is_empty()
-            || x.client.contains('/')
-            || topic.contains(['+', '#', '\0'])
-            || topic.len() > 65535
-        {
-            return Err(bad("bad client or topic"));
-        }
-        let payload = match (x.payload_b64, x.payload) {
-            (Some(b), _) => BASE64_STANDARD.decode(b).map_err(bad)?,
-            (None, Some(text)) => text.into_bytes(),
-            _ => return Err(bad("no payload")),
-        };
-        Ok(Down { client: x.client, topic, payload })
-    };
-    let messages = orders.into_iter().map(read).collect::<Result<_, _>>()?;
-    node.publish(messages).await.map(Json).map_err(failed)
-}
-
-async fn messages(
-    State(node): App,
-    Path(client): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Result<Json<Vec<Value>>, Failure> {
-    let limit = q.get("limit").map_or(Ok(20), |x| x.parse()).map_err(bad)?;
-    if !(1..=1000).contains(&limit) {
-        return Err(bad("limit: 1 to 1000"));
-    }
-    let rows = node.store.messages(&client, limit).await.map_err(failed)?;
-    Ok(Json(rows.into_iter().map(|(id, topic, payload, at)| {
-        json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode(payload), "at": at})
-    }).collect()))
-}
-
-async fn client(State(node): App, Path(client): Path<String>) -> Result<Json<Value>, Failure> {
-    let owners = node.store.owners(&[&client]).await.map_err(failed)?;
-    Ok(Json(json!({"client": client, "node": owners.get(&client)})))
-}
-
-async fn block(node: Arc<Node>, client: String, block: bool) -> Result<Json<Value>, Failure> {
-    node.store.block(&client, block).await.map_err(failed)?;
-    Ok(Json(json!({"blocked": block})))
-}
-
-async fn release(node: Arc<Node>, client: String, release: bool) -> Result<Json<Value>, Failure> {
-    node.store.release(&client, release).await.map_err(failed)?;
-    Ok(Json(json!({"released": release})))
-}
-
-async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
-    let body: Vec<(String, String, String)> = parse(body)?;
-    let read = |(client, topic, payload)| Ok(Down { client, topic, payload: hex::decode::<String>(payload).map_err(bad)? });
-    let messages = body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?;
-    node.deliver(&messages).await.map(Json).map_err(failed)
-}
-
-async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Failure> {
-    node.take_over(&parse::<Vec<Uuid>>(body)?);
-    Ok(Json([]))
-}
-
-/// The cloud's side, over HTTP. No authentication: never expose it.
-fn api(node: Arc<Node>) -> Router {
-    let ready = async |State(node): App| if node.stopping() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
-    Router::new()
-        .route("/publish", post(publish))
-        .route("/messages/{client}", get(messages))
-        .route("/clients/{client}", get(client))
-        .route(
-            "/blocked/{client}",
-            put(async |State(n): App, Path(c): Path<String>| block(n, c, true).await)
-                .delete(async |State(n): App, Path(c): Path<String>| block(n, c, false).await),
-        )
-        .route(
-            "/released/{client}",
-            put(async |State(n): App, Path(c): Path<String>| release(n, c, true).await)
-                .delete(async |State(n): App, Path(c): Path<String>| release(n, c, false).await),
-        )
-        .route("/ready", get(ready))
-        .route("/stats", get(async |State(n): App| Json(n.stats())))
-        .route("/internal/deliver", post(deliver))
-        .route("/internal/taken-over", post(taken_over))
-        .layer(DefaultBodyLimit::max(64 << 20))
-        .with_state(node)
-}
 
 #[tokio::main]
-async fn main() -> Result<(), store::Error> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("lean-iot-gateway: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> store::Result<()> {
     let env = |name: &str, otherwise: &str| std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or(otherwise.into());
-    let port = env("HTTP_PORT", "8080");
-    let proxies = env("PROXY_FROM", "").split(',').filter(|p| !p.is_empty()).map(str::parse).collect::<Result<_, _>>()?;
-    let store = store::Store::open(&env("DB", "")).await?;
-    let max_qos = env("MAX_QOS", "0").parse::<u8>()?.min(1);
-    // BUFFER_MB: for messages that wait for the database. The largest message needs a part of one.
-    let buffer = (env("BUFFER_MB", "64").parse::<usize>()?.clamp(1, 4095)) << 20;
-    // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files; without them there is no TLS. HANDSHAKES: new ones a second.
-    let certificate = match env("TLS_CERT", "") {
-        none if none.is_empty() => None,
-        file => Some(tls::Certificate::open(file, env("TLS_KEY", ""))?),
+    // INSECURE=yes: for tests on one computer. Without it, whatever would be open is an error.
+    let insecure = env("INSECURE", "") == "yes";
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        // By the tables' owner, before the first start and after an update. The gateway itself has no right to.
+        Some("create-tables") => return store::Store::create_tables(&env("DB", ""), insecure).await,
+        Some(_) => return Err("the only command is create-tables; without one, it runs the gateway".into()),
+    }
+    let needed = |name: &str, why: &str| match env(name, "") {
+        none if none.is_empty() && !insecure => {
+            Err(format!("{name} is missing: {why}. INSECURE=yes, for tests only, does without"))
+        }
+        value => Ok(value),
     };
-    let acceptor = certificate.clone().map(|c| tls::acceptor(c, &env("TLS_CLIENT_CA", ""))).transpose()?;
+    let port = env("HTTP_PORT", "8080");
+    let proxies: std::collections::HashSet<_> =
+        env("PROXY_FROM", "").split(',').filter(|p| !p.is_empty()).map(str::parse).collect::<Result<_, _>>()?;
+    let certificate = |cert: String, key: &str| match cert {
+        none if none.is_empty() => Ok(None),
+        file => tls::Certificate::open(file, env(key, "")).map(Some),
+    };
+    // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files, for the devices. HANDSHAKES: new ones a second.
+    let cert = if proxies.is_empty() { needed("TLS_CERT", "any device could pose as another")? } else { env("TLS_CERT", "") };
+    let for_devices = certificate(cert, "TLS_KEY")?;
+    let acceptor = for_devices.clone().map(|c| tls::acceptor(c, &env("TLS_CLIENT_CA", ""))).transpose()?;
+    // HTTP_CERT, HTTP_KEY: for the services and the other nodes, not the certificate that devices see.
+    // HTTP_CA: who signed the other nodes'.
+    let for_services = certificate(needed("HTTP_CERT", "tokens could be read on their way")?, "HTTP_KEY")?;
+    let peers = tls::peers(&needed("HTTP_CA", "another computer could pose as a node, and be sent its token")?, insecure)?;
+    // TOKENS: who may do what. NODE_TOKEN: this node's own. Always needed.
+    let access = access::Access::open(env("TOKENS", ""), env("NODE_TOKEN", ""))?;
+    let scheme = if for_services.is_some() { "https" } else { "http" };
+    let url = env("NODE_URL", &format!("{scheme}://127.0.0.1:{port}")); // where the others find it
+    if !insecure && !url.starts_with("https://") {
+        return Err("NODE_URL must begin with https://".into());
+    }
+    let settings = Settings {
+        url,
+        max_qos: env("MAX_QOS", "0").parse::<u8>()?.min(1),
+        // BUFFER_MB: for messages that wait for the database. The largest message needs a part of one.
+        buffer_size: env("BUFFER_MB", "64").parse::<usize>()?.clamp(1, 4095) << 20,
+        proxies,
+        tls: acceptor,
+        peers,
+        access,
+    };
     let rate = env("HANDSHAKES", "0").parse()?;
     let mut pace = tls::Pace::new(rate);
-    let node =
-        Arc::new(Node::new(store, env("NODE_URL", &format!("http://127.0.0.1:{port}")), max_qos, buffer, proxies, acceptor)?);
+    let store = store::Store::open(&env("DB", ""), insecure).await?;
+    let node = Arc::new(Node::new(store, settings));
     let web = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    tokio::spawn(axum::serve(web, api(node.clone())).into_future());
+    let api = api::api(node.clone());
+    match &for_services {
+        Some(c) => drop(tokio::spawn(axum::serve(tls::Https::new(web, c.clone())?, api).into_future())),
+        None => drop(tokio::spawn(axum::serve(web, api).into_future())),
+    }
     node.start().await?;
     let mqtt = TcpSocket::new_v4()?; // not TcpListener::bind: its backlog is 1,024
     mqtt.set_reuseaddr(true)?;
@@ -186,7 +111,10 @@ async fn main() -> Result<(), store::Error> {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             },
-            _ = hup.recv() => certificate.iter().for_each(|c| c.reload()),
+            _ = hup.recv() => {
+                for_devices.iter().chain(&for_services).for_each(|c| c.reload());
+                node.access.reload();
+            }
             _ = term.recv() => break,
             _ = int.recv() => break,
         }

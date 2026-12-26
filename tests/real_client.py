@@ -10,25 +10,27 @@ import sys
 import time
 import urllib.request
 from itertools import count
+from pathlib import Path
 
 import psycopg
 
 API, SERIAL = "http://127.0.0.1:8080", "DEMO-0001"
+TOKEN = {"Authorization": "Bearer " + Path("/keys/access/everything").read_text().strip()}
 
 
 def get(path):
-    with urllib.request.urlopen(API + path, timeout=5) as r:
+    with urllib.request.urlopen(urllib.request.Request(API + path, headers=TOKEN), timeout=5) as r:
         return json.load(r)
 
 
 def publish(topic, message):
     body = json.dumps([{"client": SERIAL, "topic": topic, "payload": json.dumps(message)}]).encode()
-    with urllib.request.urlopen(f"{API}/publish", body, timeout=5) as r:
+    with urllib.request.urlopen(urllib.request.Request(f"{API}/publish", body, TOKEN), timeout=5) as r:
         return json.load(r)[0]
 
 
 def put(what, method="PUT"):
-    urllib.request.urlopen(urllib.request.Request(f"{API}/{what}/{SERIAL}", method=method), timeout=5).close()
+    urllib.request.urlopen(urllib.request.Request(f"{API}/{what}/{SERIAL}", headers=TOKEN, method=method), timeout=5).close()
 
 
 def check(ok, what):

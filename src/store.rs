@@ -4,10 +4,12 @@
 use crate::node::Message;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::pin::pin;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::binary_copy::BinaryCopyInWriter;
+use tokio_postgres::config::{Host, SslMode};
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -59,8 +61,17 @@ async fn query(t: &Transaction<'_>, sql: &str, args: Args<'_>) -> Result<Vec<Row
     Ok(t.query(&statement, args).await?)
 }
 
+/// What somebody decides about a device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Decision {
+    Release,
+    Hold,
+    ShutOut,
+    LetIn,
+}
+
 impl Store {
-    pub async fn open(dsn: &str) -> Result<Store> {
+    fn connect(dsn: &str, insecure: bool) -> Result<Store> {
         // PostgreSQL's own settings `sslrootcert` and `verify-full`, which this driver doesn't know.
         let mut ca = None;
         let known: Vec<_> = dsn
@@ -78,6 +89,21 @@ impl Store {
         if ca.is_none() && known.contains(&"sslmode=require") {
             return Err("encrypting without checking the server is no protection: give sslrootcert".into());
         }
+        // By itself the driver goes on in plain text if the other side says that it has no TLS.
+        if ca.is_some() {
+            config.ssl_mode(SslMode::Require);
+        }
+        let here = |host: &Host| match host {
+            Host::Tcp(name) => name == "localhost" || name.parse::<IpAddr>().is_ok_and(|a| a.is_loopback()),
+            Host::Unix(_) => true,
+        };
+        // `hostaddr` is where it really connects to, whatever `host` says.
+        let all_here = config.get_hosts().iter().all(here) && config.get_hostaddrs().iter().all(IpAddr::is_loopback);
+        if ca.is_none() && !insecure && !all_here {
+            return Err(
+                "the way to the database isn't encrypted: give sslrootcert. INSECURE=yes, for tests only, does without".into()
+            );
+        }
         // A node that freezes while storing keeps its transaction open, and whoever
         // reads messages in order must wait for that: so limit it.
         config.options("-c transaction_timeout=5s");
@@ -85,20 +111,35 @@ impl Store {
             Some(file) => Manager::new(config, MakeRustlsConnect::new(crate::tls::client(file)?)),
             None => Manager::new(config, NoTls),
         };
-        let store = Store(Pool::builder(manager).max_size(8).build()?);
+        Ok(Store(Pool::builder(manager).max_size(8).build()?))
+    }
+
+    pub async fn open(dsn: &str, insecure: bool) -> Result<Store> {
+        let store = Store::connect(dsn, insecure)?;
         for attempt in 0.. {
-            match store.create_tables().await {
-                Err(e) if attempt < 60 => eprintln!("database: {e}; trying again"),
-                r => return r.map(|_| store),
+            match store.owns_the_tables().await {
+                // Then a break-in through the gateway could also change the record of who decided what.
+                Ok(true) if !insecure => {
+                    return Err("this database user owns the tables: use one with only the role lean_gateway (schema.sql)".into());
+                }
+                Ok(_) => return Ok(store),
+                Err(e) if attempt < 60 => eprintln!("database: {e}; trying again. Has create-tables been run?"),
+                Err(e) => return Err(e),
             }
             sleep(Duration::from_secs(1)).await;
         }
         unreachable!()
     }
 
-    async fn create_tables(&self) -> Result<()> {
-        transaction!(self, |t| {
-            t.batch_execute("SELECT pg_advisory_xact_lock(1)").await?; // nodes start at the same time
+    async fn owns_the_tables(&self) -> Result<bool> {
+        let sql = "SELECT pg_has_role(relowner, 'USAGE') FROM pg_class WHERE oid = 'decision'::regclass";
+        Ok(once!(self, |c| c.query_one(sql, &[]).await?)?.get(0))
+    }
+
+    pub async fn create_tables(dsn: &str, insecure: bool) -> Result<()> {
+        let store = Store::connect(dsn, insecure)?;
+        transaction!(store, |t| {
+            t.batch_execute("SELECT pg_advisory_xact_lock(1)").await?; // if two do it at the same time
             t.batch_execute(include_str!("../schema.sql")).await?
         })
     }
@@ -190,14 +231,29 @@ impl Store {
         Ok(alive)
     }
 
-    pub async fn block(&self, client: &str, block: bool) -> Result<u64> {
-        let insert = "INSERT INTO blocked (client_id) VALUES ($1) ON CONFLICT DO NOTHING";
-        self.execute(if block { insert } else { "DELETE FROM blocked WHERE client_id = $1" }, &[&client]).await
-    }
-
-    pub async fn release(&self, client: &str, release: bool) -> Result<u64> {
-        let insert = "INSERT INTO released (client_id) VALUES ($1) ON CONFLICT DO NOTHING";
-        self.execute(if release { insert } else { "DELETE FROM released WHERE client_id = $1" }, &[&client]).await
+    /// With the record of who decided it, or not at all.
+    pub async fn decide(&self, caller: &str, client: &str, d: Decision) -> Result<()> {
+        // Whoever is shut out comes back limited: letting in and releasing are two decisions.
+        let (what, statements): (_, &[&str]) = match d {
+            Decision::Release => ("release", &["INSERT INTO released (client_id) VALUES ($1) ON CONFLICT DO NOTHING"]),
+            Decision::Hold => ("hold", &["DELETE FROM released WHERE client_id = $1"]),
+            Decision::ShutOut => (
+                "shut out",
+                &[
+                    "INSERT INTO blocked (client_id) VALUES ($1) ON CONFLICT DO NOTHING",
+                    "DELETE FROM released WHERE client_id = $1",
+                ],
+            ),
+            Decision::LetIn => {
+                ("let in", &["DELETE FROM blocked WHERE client_id = $1", "DELETE FROM released WHERE client_id = $1"])
+            }
+        };
+        transaction!(self, |t| {
+            for sql in statements {
+                query(&t, sql, &[&client]).await?;
+            }
+            query(&t, "INSERT INTO decision (caller, what, client_id) VALUES ($1, $2, $3)", &[&caller, &what, &client]).await?;
+        })
     }
 
     /// Those of these clients that are released.

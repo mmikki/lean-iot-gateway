@@ -1,6 +1,7 @@
 //! One gateway node: its devices, and the ways to the database and the other
 //! nodes.
 
+use crate::access::Access;
 use crate::codec::Publish;
 use crate::device::Device;
 use crate::limits;
@@ -8,6 +9,8 @@ use crate::store::{Registered, Result, Store, until_done};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
+use hyper::header::AUTHORIZATION;
+use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
 use serde::Serialize;
@@ -61,8 +64,19 @@ struct State {
     waiting: VecDeque<Message>,
     storing: usize, // taken from `waiting`, not yet stored
     counts: BTreeMap<&'static str, usize>,
+    complained: Option<Instant>,      // when it last wrote that somebody had no token
     silent: HashMap<String, Instant>, // nodes that didn't answer, and until when to leave them alone
     stopping: bool,
+}
+
+pub struct Settings {
+    pub url: String, // where the other nodes find this one
+    pub max_qos: u8,
+    pub buffer_size: usize,
+    pub proxies: HashSet<IpAddr>,
+    pub tls: Option<TlsAcceptor>,
+    pub peers: HttpsConnector<HttpConnector>,
+    pub access: Access,
 }
 
 pub struct Node {
@@ -72,7 +86,8 @@ pub struct Node {
     pub max_qos: u8,
     pub proxies: HashSet<IpAddr>,
     pub tls: Option<TlsAcceptor>,
-    http: Client<HttpConnector, Full<Bytes>>,
+    pub access: Access,
+    http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     state: Mutex<State>,
     buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
     buffer_size: usize,
@@ -85,21 +100,13 @@ fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
 }
 
 impl Node {
-    pub fn new(
-        store: Store,
-        url: String,
-        max_qos: u8,
-        buffer_size: usize,
-        proxies: HashSet<IpAddr>,
-        tls: Option<TlsAcceptor>,
-    ) -> Result<Node> {
-        let mut tcp = HttpConnector::new();
-        tcp.set_nodelay(true);
-        let http = Client::builder(TokioExecutor::new()).build(tcp);
+    pub fn new(store: Store, settings: Settings) -> Node {
+        let Settings { url, max_qos, buffer_size, proxies, tls, peers, access } = settings;
+        let http = Client::builder(TokioExecutor::new()).build(peers);
         let (state, wake_store, wake_directory) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
         let id = Uuid::new_v4();
-        Ok(Node { id, store, url, max_qos, proxies, tls, http, state, buffer, buffer_size, wake_store, wake_directory })
+        Node { id, store, url, max_qos, proxies, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory }
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
@@ -116,6 +123,16 @@ impl Node {
 
     pub fn count(&self, what: &'static str, by: usize) {
         *self.state().counts.entry(what).or_default() += by;
+    }
+
+    /// Counted, and written once a second at most: a stranger mustn't fill the log.
+    pub fn unauthenticated(&self) {
+        self.count("http_unauthenticated", 1);
+        let (mut s, now) = (self.state(), Instant::now());
+        if s.complained.is_none_or(|t| now - t > Duration::from_secs(1)) {
+            s.complained = Some(now);
+            eprintln!("refused: a call without a valid token");
+        }
     }
 
     pub fn connected(&self, device: &Arc<Device>) {
@@ -398,7 +415,7 @@ impl Node {
     pub async fn deliver(&self, messages: &[Down]) -> Result<Vec<Outcome>> {
         let targets: Vec<_> = {
             let s = self.state();
-            messages.iter().map(|m| s.devices.get(&m.client).cloned()).collect()
+            messages.iter().map(|m| s.devices.get(&m.client).filter(|d| !d.closed()).cloned()).collect()
         };
         let needs_release = |m: &Down| !limits::may_receive(m.topic.splitn(3, '/').nth(2).unwrap_or_default());
         let doubtful: Vec<&str> = messages
@@ -428,7 +445,8 @@ impl Node {
 
     async fn tell<T: DeserializeOwned>(&self, url: &str, what: &str, data: &impl Serialize) -> Option<T> {
         let answer = async {
-            let request = Request::post(format!("{url}/internal/{what}")).body(serde_json::to_vec(data)?.into())?;
+            let request = Request::post(format!("{url}/internal/{what}")).header(AUTHORIZATION, self.access.own());
+            let request = request.body(serde_json::to_vec(data)?.into())?;
             let response = self.http.request(request).await?;
             if !response.status().is_success() {
                 return Err(response.status().to_string().into());

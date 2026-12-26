@@ -172,6 +172,10 @@ impl Device {
         self.released.load(Relaxed)
     }
 
+    pub fn closed(&self) -> bool {
+        self.state.lock().unwrap().closed
+    }
+
     pub fn set_released(&self, released: bool) {
         self.released.store(released, Relaxed);
     }

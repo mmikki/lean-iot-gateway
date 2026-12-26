@@ -1,5 +1,6 @@
 //! The parsers and small rules alone. Everything else is tested from outside, in tests/.
 
+use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
 use crate::{limits, proxy_header, tls};
 use bytes::{Bytes, BytesMut};
@@ -67,6 +68,59 @@ fn a_limited_device() {
         ("", false, false),
     ] {
         assert_eq!((limits::may_send(topic), limits::may_receive(topic)), (send, receive), "{topic}");
+    }
+}
+
+/// Which right it takes to send. What is only close to a protected topic is protected too.
+#[test]
+fn rights_to_send() {
+    for (topic, right) in [
+        ("register/ack", Right::Register),
+        ("register", Right::Register),
+        ("cfg/change", Right::Configure),
+        ("cfg", Right::Configure),
+        ("config/telemetry", Right::Configure),
+        ("maint", Right::Maintain),
+        ("maint/x", Right::Maintain),
+        ("fw/1.3.0/B/0", Right::Firmware),
+        ("cmd", Right::Command),
+        ("cfgs/x", Right::Command),
+        ("x/maint", Right::Command),
+        ("/maint", Right::Command),
+        ("", Right::Command),
+    ] {
+        assert_eq!(Right::to_send(topic), right, "{topic}");
+    }
+}
+
+/// One mistake, and none of the file counts. The error never shows the line, which may hold a token.
+#[test]
+fn a_file_of_tokens() {
+    let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+    let good = format!("# a comment\n\n  one {a} observe,restrict\nother-2 {b} node\n");
+    let callers = parse(&good).unwrap();
+    let one = &callers[&[0xab; 32]];
+    assert!(one.name == "one" && one.may(Right::Observe) && one.may(Right::Restrict) && !one.may(Right::Release));
+    assert!(callers[&[0xcd; 32]].may(Right::Node));
+    let c = "ef".repeat(32);
+    for bad in [
+        String::new(),
+        "# nothing".into(),
+        format!("{good}secret-word"),
+        format!("{good}x {c}"),
+        format!("{good}x secret-word read"),
+        format!("{good}x {} read", &c[2..]),
+        format!("{good}x {}zz read", &c[2..]),
+        format!("{good}x {a} read"), // twice the same
+        format!("one {c} everything"),
+        format!("one {c} read,"),
+        format!("one {c} Read"),
+        format!("one {c} read more"),
+        format!("one {c} node,read"),
+        format!("o\u{1b}ne {c} read"),
+    ] {
+        let e = parse(&bad).unwrap_err().to_string();
+        assert!(!e.contains("secret-word") && !e.contains(&c), "{e}");
     }
 }
 

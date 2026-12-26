@@ -7,11 +7,12 @@ import urllib.request
 
 import pytest
 import mqtt as m
-from conftest import Raw, wait_for
+from conftest import TOKEN, Raw, wait_for
 
 
 def ask(node, path, body=None, method=None):
-    request = urllib.request.Request(f"http://127.0.0.1:{node.http}{path}", body, method=method)
+    token = TOKEN["node" if path.startswith("/internal/") else "everything"]
+    request = urllib.request.Request(f"http://127.0.0.1:{node.http}{path}", body, {"Authorization": f"Bearer {token}"}, method=method)
     try:
         with urllib.request.urlopen(request, timeout=10) as r:
             return r.status, json.loads(r.read() or b"null")

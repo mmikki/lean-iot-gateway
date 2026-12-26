@@ -1,15 +1,16 @@
 """Mutual TLS: the certificate says who the device is."""
 
-import datetime as dt
 import shutil
 import signal
 import socket
 import ssl
 import time
+from functools import partial
 
 import mqtt as m
 import pytest
 from conftest import Gateway, Raw, wait_for
+from pki import certificate
 
 LONGEST = "AZaz09._:-" * 6 + "ABCD"           # 64 characters, all that are allowed
 WRONG = {"none": [], "two": ["SN-1", "SN-2"], "twice the same": ["SN-1", "SN-1"], "65 characters": [LONGEST + "E"], "a slash": ["SN/1"],
@@ -18,32 +19,8 @@ WRONG = {"none": [], "two": ["SN-1", "SN-2"], "twice the same": ["SN-1", "SN-1"]
 
 @pytest.fixture(scope="session")
 def pki(tmp_path_factory):
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.name import _ASN1Type
-    from cryptography.x509.oid import NameOID
-    home, now = tmp_path_factory.mktemp("pki"), dt.datetime.now(dt.UTC)
-
-    def make(file, issuer=None, serials=(), together=False):
-        """The common name is never the serial number, so that no test takes one for the other."""
-        key = ec.generate_private_key(ec.SECP256R1())
-        names = [x509.NameAttribute(NameOID.SERIAL_NUMBER, s, _ASN1Type.UTF8String) for s in serials]
-        names = [x509.RelativeDistinguishedName(names)] if together else [x509.RelativeDistinguishedName([n]) for n in names]
-        subject = x509.Name([x509.RelativeDistinguishedName([x509.NameAttribute(NameOID.COMMON_NAME, f"name of {file}"[:64])]), *names])
-        signer, parent = issuer or (key, subject)
-        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(parent).public_key(key.public_key())
-                .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(hours=1))
-                .not_valid_after(now + dt.timedelta(days=1))
-                .add_extension(x509.BasicConstraints(issuer is None, None), True)
-                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
-                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False)
-                .add_extension(x509.KeyUsage(issuer is not None, False, False, False, False, issuer is None, False, False, False), True)
-                .sign(signer, hashes.SHA256()))
-        (home / f"{file}.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        (home / f"{file}.key").write_bytes(key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        return key, subject
+    home = tmp_path_factory.mktemp("pki")
+    make = partial(certificate, home)
     ca = make("ca")
     make("server", ca)
     make("SN-1", ca, ["SN-1"])

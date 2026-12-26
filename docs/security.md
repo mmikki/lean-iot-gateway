@@ -1,6 +1,6 @@
 # Security architecture
 
-**A draft for the owner's decision, of 26 December 2026.** It says what is protected, from whom, and why, in the whole
+**Decided on 26 December 2026** ([the four decisions](#decided)). It says what is protected, from whom, and why, in the whole
 system and not only in the gateway. [What is built](#what-is-built-and-what-isnt) is less than what is described.
 
 **For** whoever builds, deploys or reviews a system with this gateway. The device's side is
@@ -194,16 +194,20 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S1** | A device proves itself with a certificate, and is only itself | Built and tested, also with the real client |
 | **S2** | Limited until released, enforced by the gateway | Built and tested, also with the real client |
 | **S3** | Shut out within about 2 seconds, without revoking anything | Built and tested, also with the real client |
-| **S4** | Callers prove who they are, and each has its own rights | **Missing. Whoever reaches the HTTP port can do everything** |
-| **S5** | HTTPS on that port, with a certificate of its own | **Missing** |
-| **S6** | The gateway refuses to start without S4 and S5, unless told that it is a test | **Missing** |
-| **S7** | Who is let in again is limited first, and released separately | **Wrong.** A released device that was shut out and let in again is released at once |
-| **S8** | Each release, hold and refusal is written down, with the caller's name | **Missing** |
-| **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | **Missing.** The gateway makes its own tables, so its user owns them |
-| **S10** | The database's certificate is checked | In code, tested by hand in the proof of concept's lab |
+| **S4** | Callers prove who they are, and each has its own rights | Built and tested |
+| **S5** | HTTPS on that port, with a certificate of its own | Built and tested |
+| **S6** | The gateway refuses to start without S4 and S5, unless told that it is a test | Built and tested |
+| **S7** | Who is let in again is limited first, and released separately | Built and tested |
+| **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
+| **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
+| **S10** | The database's certificate is checked | A database on another computer without encryption, or one that turns it off, is refused: built and tested. The check of the certificate itself: tried by hand in the proof of concept's lab |
 | **S11** | Limits for each device: messages a second, bytes a day | **Missing** |
 | **S12** | Old messages are deleted | **Missing** |
 | **S13** | Behind a load balancer that ends the TLS, the identity is still the serial number | **Wrong:** it is the common name. Suggested: remove this way of running it |
+
+| **S14** | A limit on connections to the HTTPS port | **Missing.** Whoever reaches that network can use them up without a token. A slow handshake ends after 10 seconds, a slow request doesn't |
+
+[running.md](running.md) says how to make the tokens, the certificates and the database users.
 
 ## What the gateway can't do for you
 
@@ -219,12 +223,12 @@ Whoever deploys it must do these. Without them the system isn't safe, however go
   exploited weaknesses since 11 September 2026, and must meet the rest of the Cyber Resilience Act from 11 December 2027
   ([overview](https://ncsc.gov.ie/cra/)).
 
-## To decide
+## Decided
 
-1. **Tokens for services and nodes first,** certificates when somebody needs them. *Suggested, for the reasons [above](#why-tokens-and-where-not).*
-2. **Ten rights, with `restrict` apart from `release`.** An alarm may then hold a device by itself, but not release it. *Suggested.* Fewer rights would be easier to
+1. **Tokens for services and nodes first,** certificates when somebody needs them, for the reasons [above](#why-tokens-and-where-not).
+2. **Ten rights, with `restrict` apart from `release`.** An alarm may then hold a device by itself, but not release it. Fewer rights would be easier to
    explain, but each one here is held by a different service.
-3. **Letting a device in again leaves it limited** (S7). *Suggested: a device that was stolen or copied deserves a new decision.*
-4. **Separate database users** (S9) in the same step as the tokens. *Suggested, as the tokens protect little if every service can write to the database.*
+3. **Letting a device in again leaves it limited** (S7). A device that was stolen or copied deserves a new decision.
+4. **Separate database users** (S9) in the same step as the tokens, which protect little if every service can write to the database.
 
 Not decided here: how people sign on, and how two people agree. That is the back end's, and each company has its own way.

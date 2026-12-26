@@ -34,10 +34,12 @@ pod_up() {        # pod_up OPTIONS...: the pod $pod with a new database. It goes
     podman pod create --name "$pod" "$@" && podman run -d --pod "$pod" --name "$pod-db" --shm-size 256m -e POSTGRES_HOST_AUTH_METHOD=trust \
         $postgres -c max_connections=200 || return 1
     # Over TCP: while it sets itself up, it answers on its Unix socket only.
-    local n; for n in {1..150}; do podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres && return; sleep 0.2; done
-    echo "no database"; return 1
+    local n; for n in {1..150}; do podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done
+    # As in real life: the tables' owner makes them, and the others have users with fewer rights.
+    in_pod --rm $image:tests lean-iot-gateway create-tables && podman exec "$pod-db" psql -qU postgres -v ON_ERROR_STOP=1 \
+        -c 'CREATE ROLE node1 LOGIN IN ROLE lean_gateway' -c 'CREATE ROLE service1 LOGIN IN ROLE lean_backend' -c 'CREATE ROLE auditor1 LOGIN IN ROLE lean_auditor'
 }
-in_pod() { podman run --pod "$pod" -e DB="host=127.0.0.1 user=postgres dbname=postgres" "$@"; }
+in_pod() { podman run --pod "$pod" -e DB="host=127.0.0.1 user=postgres dbname=postgres" -e NODE_DB="host=127.0.0.1 user=node1 dbname=postgres" "$@"; }
 
 component() {     # component FILE: one file of tests, with its own database
     pod=lean-iot-gateway-$1; pod_up || return 1
@@ -50,11 +52,13 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py
     podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' || return 1
     pod_up --add-host emqx:127.0.0.1 || return 1              # the name in the server's certificate
-    in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e MAX_QOS=1 -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
+    in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
+    in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
+        -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
     podman run -d --pod "$pod" --name "$pod-device" --user 0 -v "$pod:/out" $device \
         sh -c 'ln -s /out/devices /devices; exec python3 /usr/local/lib/demo/run_devices.py'
-    in_pod --rm $image:tests python tests/real_client.py "$1"; local result=$?
+    in_pod --rm -v "$pod:/keys:ro" $image:tests python tests/real_client.py "$1"; local result=$?
     echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 60 | cut -c 1-300
     return $result
 }

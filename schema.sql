@@ -1,4 +1,6 @@
 -- Needs PostgreSQL 18: src/store.rs uses RETURNING old.*.
+-- Run by `lean-iot-gateway create-tables`, as the tables' owner. The gateway and the services use other users,
+-- each in one of the roles at the end. docs/security.md says why.
 
 -- What the devices sent.
 CREATE TABLE IF NOT EXISTS message (
@@ -42,3 +44,29 @@ CREATE TABLE IF NOT EXISTS blocked (
     client_id text PRIMARY KEY,
     at        timestamptz NOT NULL DEFAULT now()
 );
+
+-- Who released, held, shut out or let in which device. The caller is a service: it knows which person asked.
+CREATE TABLE IF NOT EXISTS decision (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at        timestamptz NOT NULL DEFAULT now(),
+    caller    text        NOT NULL,
+    what      text        NOT NULL,
+    client_id text        NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decision_client ON decision (client_id, id DESC);
+
+-- The administrator makes the users, with their passwords, and puts each in one of these:
+--     CREATE ROLE node1 LOGIN PASSWORD '...' IN ROLE lean_gateway;
+DO $$
+DECLARE r text;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['lean_gateway', 'lean_backend', 'lean_auditor'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+    END LOOP;
+END $$;
+GRANT SELECT, INSERT ON message TO lean_gateway;
+GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
+GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
+GRANT INSERT ON decision TO lean_gateway;                       -- it can add to the record, not change or read it
+GRANT SELECT ON message, released, blocked TO lean_backend;     -- to change something, it asks the gateway
+GRANT SELECT ON decision TO lean_auditor;

@@ -14,14 +14,14 @@ disagree with this page, they are right.
 **The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
 report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
 
-**One big thing must change before it is compatible:** the HTTP interface has no authentication
-([B5](#the-back-ends-interface)). Whoever reaches it can release any device. The tables below have the smaller gaps.
+**No big gap is left that we know of.** The tables below have the smaller ones, and what was never tried.
 
 **Done since the proof of concept:**
 
 - The identity is the certificate's serial number, no longer its common name ([T3](#tls-and-identity)).
 - Every device is limited until the back end releases it ([A2 to A5](#what-a-device-may-do)).
 - An overloaded gateway makes devices wait. It no longer refuses their messages, which lost them ([M8](#mqtt)).
+- Each caller of the HTTP interface proves who it is, and has its own rights ([B5](#the-back-ends-interface)).
 
 ## How to read the tables
 
@@ -103,8 +103,8 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. The back end reads the database itself; no interface is defined | C, A |
 | B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | In the proof of concept's command service, tested. Not a part of the gateway | C, A |
 | B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
-| B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}` | Must | Real client, but not letting it in again. That: tested | C |
-| B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | **Missing:** no authentication | C |
+| B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}`. Let in again, it is limited until it is released | Must | Real client, but not letting it in again. That: tested | C |
+| B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: ten rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Totals only, for each node | C |
 
@@ -128,7 +128,7 @@ One run with the real client, on two gateway nodes, with certificates whose comm
 3. Its node is killed. It connects to the other node, registers again, and no acknowledged message is lost.
 4. The database is away for a minute. No QoS 1 message is lost, and no device waits longer than its normal retry.
 5. It is held again while connected, and stops at once. Then it is shut out, and waits minutes before it tries again.
-6. It is let in again, and works.
+6. It is let in again, limited. It is released, and works.
 
 Every "must" above has its own test besides. The versions are pinned: every change is tested with client 0.6.0, and once a week with its
 latest code. A new client release moves the pin together with this page.

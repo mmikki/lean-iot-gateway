@@ -5,15 +5,20 @@ import os
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 import uuid
+from pathlib import Path
 
 import mqtt as m
 import psycopg
 import pytest
+import tokens
 
-DB = os.environ["DB"]
+DB = os.environ["DB"]               # as the tables' owner. The gateway uses NODE_DB, with fewer rights
+ACCESS = Path(tempfile.mkdtemp())
+TOKEN = tokens.make(ACCESS)
 
 
 def wait_for(check, seconds=10, what="condition"):
@@ -29,7 +34,9 @@ def wait_for(check, seconds=10, what="condition"):
 class Gateway:
     def __init__(self, mqtt: int, http: int, **env):
         self.mqtt, self.http = mqtt, http
-        self.p = subprocess.Popen(["lean-iot-gateway"], env={**os.environ, "MQTT_PORT": str(mqtt), "HTTP_PORT": str(http), **env})
+        self.p = subprocess.Popen(["lean-iot-gateway"], stderr=env.pop("stderr", None), env={
+            **os.environ, "DB": os.environ["NODE_DB"], "MQTT_PORT": str(mqtt), "HTTP_PORT": str(http), "INSECURE": "yes",
+            "TOKENS": f"{ACCESS}/tokens", "NODE_TOKEN": f"{ACCESS}/node", **env})
         wait_for(self.up, what="gateway")
 
     def up(self):
@@ -40,19 +47,16 @@ class Gateway:
         except OSError:
             return False
 
-    def get(self, path):
-        with urllib.request.urlopen(f"http://127.0.0.1:{self.http}{path}", timeout=10) as r:
-            return json.load(r)
-
-    def call(self, method, path):
-        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", method=method)
+    def call(self, method, path, body=None, token="everything"):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", body, {"Authorization": f"Bearer {TOKEN[token]}"}, method=method)
         with urllib.request.urlopen(request, timeout=10) as r:
             return json.load(r)
 
+    def get(self, path):
+        return self.call("GET", path)
+
     def publish(self, *messages):
-        body = json.dumps([{"client": c, "topic": t, "payload": p} for c, t, p in messages]).encode()
-        with urllib.request.urlopen(f"http://127.0.0.1:{self.http}/publish", body, timeout=10) as r:
-            return json.load(r)
+        return self.call("POST", "/publish", json.dumps([{"client": c, "topic": t, "payload": p} for c, t, p in messages]).encode())
 
     def stop(self, sig=signal.SIGTERM):
         self.p.send_signal(signal.SIGCONT)

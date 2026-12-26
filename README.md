@@ -4,9 +4,9 @@ A small MQTT server for devices that use
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client). Devices talk to the cloud and the cloud
 talks to devices, over mutual TLS. Devices never talk to each other, so it needs no message broker.
 
-> **Status: a skeleton.** The code is the Rust gateway of the proof of concept, unchanged. The first milestone is to
+> **Status: early.** The code began as the Rust gateway of the proof of concept. The first milestone is to
 > prove that the real client works with it in full: [docs/compatibility.md](docs/compatibility.md) says what is missing.
-> Until then, use Mosquitto or EMQX. Its HTTP interface has no authentication: never expose it.
+> Until then, use Mosquitto or EMQX.
 
 ## How it works
 
@@ -14,7 +14,7 @@ talks to devices, over mutual TLS. Devices never talk to each other, so it needs
 device ── mutual TLS, MQTT 5 ──> gateway node ──> PostgreSQL <── back end: registration,
 device ──────────────────────>  gateway node ──>             <── configuration, commands
                                      ^                                │
-                                     └────── HTTP: send to device ────┘
+                                     └───── HTTPS: send to device ────┘
 ```
 
 - **Up:** a node stores each message in PostgreSQL, and only then acknowledges it (QoS 1).
@@ -32,7 +32,7 @@ device ──────────────────────>  gate
 ## Security
 
 [docs/security.md](docs/security.md) says what is protected, from whom and why, for the whole system: devices, gateway, back end and
-people. It also says what is missing. Today the biggest gap is that the HTTP interface has no authentication.
+people. It also says what is missing. [docs/running.md](docs/running.md) says how to set it up: database users, certificates and tokens.
 
 ## Checking it
 
@@ -59,8 +59,8 @@ growing memory. That project stays as it is, for learning. This one continues wi
 
 1. **Skeleton:** the Rust gateway from the proof of concept, its checks on GitHub, a protected `main`.
 2. **Compatibility:** every "must" in [the contract](docs/compatibility.md) has a test that passes.
-   Nothing new is added before that.
-3. **For real use:** authentication of the HTTP interface, limits for each device, deletion of old messages,
+   Nothing new is added before that, but security: the back end's authentication is built.
+3. **For real use:** limits for each device, deletion of old messages,
    measurements.
 
 ## Related projects
