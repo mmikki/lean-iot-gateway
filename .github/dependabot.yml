@@ -1,0 +1,7 @@
+# Proposes updates once a week, as pull requests that must pass scripts/check.sh like any other. A security fix comes at once.
+version: 2
+updates:
+  - {package-ecosystem: cargo, directory: /, schedule: {interval: weekly}, groups: {rust: {patterns: ["*"]}}}
+  - {package-ecosystem: pip, directory: /tests, schedule: {interval: weekly}, groups: {python: {patterns: ["*"]}}}
+  - {package-ecosystem: docker, directory: /, schedule: {interval: weekly}}
+  - {package-ecosystem: github-actions, directory: /, schedule: {interval: weekly}}

@@ -1,0 +1,211 @@
+//! PostgreSQL: the messages, and the directory of who is connected where.
+//! The tables are in schema.sql.
+
+use crate::node::Message;
+use deadpool_postgres::{Manager, Object, Pool, Transaction};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::pin::pin;
+use std::time::Duration;
+use tokio::time::{sleep, timeout};
+use tokio_postgres::binary_copy::BinaryCopyInWriter;
+use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::{NoTls, Row};
+use tokio_postgres_rustls::MakeRustlsConnect;
+use uuid::Uuid;
+
+const NODE_DEAD_S: f64 = 6.0;
+const NODE_REAPED_S: f64 = 30.0;
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
+type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
+
+pub struct Store(Pool);
+
+/// In a transaction, and with a time limit.
+macro_rules! transaction {
+    ($self:ident, |$t:ident| $body:expr) => {
+        timeout(TIMEOUT, async {
+            let mut client: Object = $self.0.get().await?;
+            let $t = client.transaction().await?;
+            let result = $body;
+            $t.commit().await?;
+            Result::Ok(result)
+        })
+        .await?
+    };
+}
+
+/// A single statement is a transaction already: BEGIN and COMMIT would be two round trips more.
+macro_rules! once {
+    ($self:ident, |$c:ident| $body:expr) => {
+        timeout(TIMEOUT, async {
+            let $c: Object = $self.0.get().await?;
+            Result::Ok($body)
+        })
+        .await?
+    };
+}
+
+async fn query(t: &Transaction<'_>, sql: &str, args: Args<'_>) -> Result<Vec<Row>> {
+    let statement = t.prepare_cached(sql).await?;
+    Ok(t.query(&statement, args).await?)
+}
+
+impl Store {
+    pub async fn open(dsn: &str) -> Result<Store> {
+        // PostgreSQL's own settings `sslrootcert` and `verify-full`, which this driver doesn't know.
+        let mut ca = None;
+        let known: Vec<_> = dsn
+            .split_whitespace()
+            .filter(|word| match word.split_once('=') {
+                Some(("sslrootcert", file)) => {
+                    ca = Some(file);
+                    false
+                }
+                _ => true,
+            })
+            .map(|word| if word == "sslmode=verify-full" { "sslmode=require" } else { word })
+            .collect();
+        let mut config: tokio_postgres::Config = known.join(" ").parse()?;
+        if ca.is_none() && known.contains(&"sslmode=require") {
+            return Err("encrypting without checking the server is no protection: give sslrootcert".into());
+        }
+        // A node that freezes while storing keeps its transaction open, and whoever
+        // reads messages in order must wait for that: so limit it.
+        config.options("-c transaction_timeout=5s");
+        let manager = match ca {
+            Some(file) => Manager::new(config, MakeRustlsConnect::new(crate::tls::client(file)?)),
+            None => Manager::new(config, NoTls),
+        };
+        let store = Store(Pool::builder(manager).max_size(8).build()?);
+        for attempt in 0.. {
+            match store.create_tables().await {
+                Err(e) if attempt < 60 => eprintln!("database: {e}; trying again"),
+                r => return r.map(|_| store),
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        unreachable!()
+    }
+
+    async fn create_tables(&self) -> Result<()> {
+        transaction!(self, |t| {
+            t.batch_execute("SELECT pg_advisory_xact_lock(1)").await?; // nodes start at the same time
+            t.batch_execute(include_str!("../schema.sql")).await?
+        })
+    }
+
+    async fn execute(&self, sql: &str, args: Args<'_>) -> Result<u64> {
+        once!(self, |c| {
+            let statement = c.prepare_cached(sql).await?;
+            c.execute(&statement, args).await?
+        })
+    }
+
+    pub async fn add_messages(&self, batch: &[Message]) -> Result<()> {
+        once!(self, |c| {
+            let sink = c.copy_in("COPY message (client_id, topic, payload, received_at) FROM STDIN BINARY").await?;
+            let mut rows = pin!(BinaryCopyInWriter::new(sink, &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::TIMESTAMPTZ]));
+            for m in batch {
+                rows.as_mut().write(&[&m.device.client_id(), &m.publish.topic, &&m.publish.payload[..], &m.at]).await?;
+            }
+            rows.finish().await?;
+        })
+    }
+
+    pub async fn messages(&self, client: &str, limit: i64) -> Result<Vec<(i64, String, Vec<u8>, String)>> {
+        let sql = "SELECT id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM message WHERE client_id = $1 ORDER BY id DESC LIMIT $2";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&client, &limit]).await?)?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+    }
+
+    /// Makes the node the owner of these clients. Returns the (URL, epoch) of
+    /// every connection this replaces, and the clients that are blocked.
+    pub async fn register(&self, node: Uuid, new: &BTreeMap<String, Uuid>) -> Result<(Vec<(String, Uuid)>, HashSet<String>)> {
+        let all: Vec<&str> = new.keys().map(String::as_str).collect(); // sorted: one lock order for all nodes
+        transaction!(self, |t| {
+            let rows = query(&t, "SELECT client_id FROM blocked WHERE client_id = ANY($1)", &[&all]).await?;
+            let blocked: HashSet<String> = rows.iter().map(|r| r.get(0)).collect();
+            let (ids, epochs): (Vec<&str>, Vec<Uuid>) =
+                new.iter().filter(|(i, _)| !blocked.contains(*i)).map(|(i, e)| (i.as_str(), *e)).unzip();
+            let old = query(
+                &t,
+                "WITH done AS (
+                    INSERT INTO session (client_id, node_id, epoch)
+                    SELECT i, $1, e FROM unnest($2::text[], $3::uuid[]) WITH ORDINALITY AS u(i, e, n) ORDER BY n
+                    ON CONFLICT (client_id) DO UPDATE
+                    SET node_id = excluded.node_id, epoch = excluded.epoch, connected_at = now()
+                    RETURNING old.node_id AS node_id, old.epoch AS epoch)
+                SELECT node.url, done.epoch FROM done JOIN node USING (node_id)",
+                &[&node, &ids, &epochs],
+            )
+            .await?;
+            (old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked)
+        })
+    }
+
+    /// Only if the row is still about that connection.
+    pub async fn unregister(&self, gone: &HashMap<Uuid, String>) -> Result<u64> {
+        let (epochs, ids): (Vec<Uuid>, Vec<&str>) = gone.iter().map(|(e, i)| (*e, i.as_str())).unzip();
+        self.execute(
+            "WITH mine AS MATERIALIZED (
+                SELECT client_id FROM session JOIN unnest($1::text[], $2::uuid[]) AS u(i, e) ON client_id = i AND epoch = e
+                ORDER BY client_id FOR UPDATE OF session)
+            DELETE FROM session USING mine WHERE session.client_id = mine.client_id",
+            &[&ids, &epochs],
+        )
+        .await
+    }
+
+    pub async fn owners(&self, clients: &[&str]) -> Result<HashMap<String, String>> {
+        let sql = "SELECT client_id, url FROM session JOIN node USING (node_id)
+            WHERE client_id = ANY($1) AND seen_at > now() - make_interval(secs => $2)";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&clients, &NODE_DEAD_S]).await?)?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    pub async fn join(&self, node: Uuid, url: &str) -> Result<u64> {
+        self.execute("INSERT INTO node (node_id, url) VALUES ($1, $2)", &[&node, &url]).await
+    }
+
+    pub async fn leave(&self, node: Uuid) -> Result<u64> {
+        self.execute("DELETE FROM node WHERE node_id = $1", &[&node]).await
+    }
+
+    /// False if the others have given this node up.
+    pub async fn beat(&self, node: Uuid, reap: bool) -> Result<bool> {
+        let alive = self.execute("UPDATE node SET seen_at = now() WHERE node_id = $1", &[&node]).await? == 1;
+        if reap {
+            self.execute("DELETE FROM node WHERE seen_at < now() - make_interval(secs => $1)", &[&NODE_REAPED_S]).await?;
+        }
+        Ok(alive)
+    }
+
+    pub async fn block(&self, client: &str, block: bool) -> Result<u64> {
+        let insert = "INSERT INTO blocked (client_id) VALUES ($1) ON CONFLICT DO NOTHING";
+        self.execute(if block { insert } else { "DELETE FROM blocked WHERE client_id = $1" }, &[&client]).await
+    }
+
+    pub async fn blocked_on(&self, node: Uuid) -> Result<Vec<String>> {
+        let sql = "SELECT client_id FROM blocked JOIN session USING (client_id) WHERE node_id = $1";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&node]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+}
+
+/// Tries until the database takes it. A macro, as the compiler can't yet
+/// prove that a function taking such a closure may move between threads.
+macro_rules! until_done {
+    ($what:literal, $call:expr) => {
+        loop {
+            match $call.await {
+                Ok(x) => break x,
+                Err(e) => eprintln!("{}: {e}; trying again", $what),
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    };
+}
+pub(crate) use until_done;

@@ -1,0 +1,80 @@
+"""Nodes and the database fail."""
+
+import signal
+import time
+
+import mqtt as m
+from conftest import Gateway, Raw, wait_for
+
+
+def test_a_killed_node(nodes, name):
+    c = Gateway(18833, 18083)
+    d = Raw(c.mqtt, name)
+    assert nodes[0].publish((name, "t", "x")) == ["sent"]
+    assert d.read()[0] == m.PUBLISH         # before the kill: "sent" is only on its way, and dies with the node
+    c.stop(signal.SIGKILL)
+    assert nodes[0].publish((name, "t", "x")) == ["unknown"]    # not "offline": it can't know
+    assert d.read() is None
+    d = Raw(nodes[1].mqtt, name)                                 # comes back elsewhere, at once
+    assert nodes[0].publish((name, "t", "x")) == ["sent"]
+    assert d.read()[0] == m.PUBLISH
+
+
+def test_a_stopped_node_loses_nothing_it_took(db, name):
+    c = Gateway(18833, 18083)
+    d = Raw(c.mqtt, name)
+    for i in range(5000):
+        d.publish(f"d2c/{name}/x", str(i).encode())
+    wait_for(lambda: c.get("/stats").get("up_stored", 0) + c.get("/stats")["waiting"] >= 5000, what="arrival")
+    c.stop()
+    assert d.closed_with() == 0x8B
+    assert db.execute("SELECT count(*) FROM message WHERE client_id = %s", (name,)).fetchone() == (5000,)
+    assert not db.execute("SELECT 1 FROM session WHERE client_id = %s", (name,)).fetchone()
+
+
+def test_a_stopping_node_waits_for_a_slow_database(db, name):
+    c = Gateway(18833, 18083)
+    d = Raw(c.mqtt, name)
+    db.execute("BEGIN")
+    db.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+    for i in range(100):
+        d.publish(f"d2c/{name}/x", str(i).encode())
+    wait_for(lambda: c.get("/stats")["waiting"] >= 100, what="arrival")
+    c.p.send_signal(signal.SIGTERM)
+    assert d.closed_with() == 0x8B
+    time.sleep(1)
+    assert c.p.poll() is None
+    db.execute("COMMIT")
+    c.p.wait(10)
+    assert db.execute("SELECT count(*) FROM message WHERE client_id = %s", (name,)).fetchone() == (100,)
+
+
+def test_a_frozen_node_gives_its_devices_up(nodes, db, name):
+    c = Gateway(18833, 18083)
+    d = Raw(c.mqtt, name)
+    c.p.send_signal(signal.SIGSTOP)
+    # As if it had been silent for 30 seconds: the next heartbeat of another node removes it.
+    db.execute("UPDATE node SET seen_at = now() - interval '1 minute' WHERE url LIKE '%18083'")
+    wait_for(lambda: not db.execute("SELECT 1 FROM session WHERE client_id = %s", (name,)).fetchone(), 30, "reaping")
+    c.p.send_signal(signal.SIGCONT)
+    assert d.closed_with() == 0x8B       # connected, but unreachable: so it must connect again
+    d = Raw(c.mqtt, name)
+    assert nodes[0].publish((name, "t", "x")) == ["sent"]
+    assert d.read()[0] == m.PUBLISH
+    c.stop()
+
+
+def test_the_database_away_for_a_while(nodes, db, stored, name):
+    d = Raw(nodes[0].mqtt, name)
+    db.execute("BEGIN")
+    db.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+    for i in range(1000):
+        d.publish(f"d2c/{name}/x", str(i).encode())
+    d.s.sendall(b"\xc0\0")
+    assert d.read()[0] == m.PINGRESP                             # storing is stuck, the devices aren't
+    assert nodes[0].publish((name, "t", "x")) == ["sent"]
+    db.execute("COMMIT")
+    db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname IS NOT NULL")
+    assert [p for _, p in stored(name, 1000)] == [str(i).encode() for i in range(1000)]
+    time.sleep(1)
+    Raw(nodes[1].mqtt, name + "2")                               # the pools recover

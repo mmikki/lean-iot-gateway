@@ -1,0 +1,97 @@
+//! The parsers alone. Everything else is tested from outside, in tests/.
+
+use crate::codec::{Error::Malformed, *};
+use crate::proxy_header;
+use bytes::{Bytes, BytesMut};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+/// The examples in tests/packets.json. A new way to send something strange belongs there.
+#[test]
+fn packets() {
+    let examples: Vec<Value> = serde_json::from_str(include_str!("../tests/packets.json")).unwrap();
+    assert!(!examples.is_empty());
+    let unhex = |v: &Value| hex::decode(v.as_str().unwrap().replace(' ', "")).unwrap();
+    let spaced = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let mut wrong = Vec::new();
+    for x in &examples {
+        let (data, version, name) =
+            (unhex(&x["hex"]), x["version"].as_u64().unwrap_or(0) as u8, format!("{}: {}", x["kind"], x["name"]));
+        let body = Bytes::from(data.clone());
+        let got = match x["kind"].as_str().unwrap() {
+            "connect" => read_connect(body)
+                .map(|c| json!({"version": c.version, "client_id": c.client_id, "keepalive": c.keepalive, "max_packet": c.max_packet})),
+            "publish" => read_publish(x["flags"].as_u64().unwrap() as u8, body, version).map(|p| {
+                json!({"topic": p.topic, "payload": spaced(&p.payload), "qos": p.qos, "packet_id": p.packet_id, "retain": p.retain})
+            }),
+            "filters" => read_filters(body, version, x["options"].as_bool().unwrap())
+                .map(|(packet_id, filters)| json!({"packet_id": packet_id, "filters": filters})),
+            "proxy" => proxy_header::take(&mut BytesMut::from(&data[..])).map(|name| json!(name)),
+            "write" => {
+                if write_publish(x["topic"].as_str().unwrap(), &unhex(&x["payload"]), version) != data {
+                    wrong.push(name);
+                }
+                continue;
+            }
+            other => panic!("{other}?"),
+        };
+        let got = got.unwrap_or_else(|e| json!(if e == Malformed { "malformed" } else { "version" }));
+        if got != x["expect"] {
+            wrong.push(format!("{name}: {got} instead of {}", x["expect"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whatever a stranger sends: no panic, and what we write we can read.
+/// Changes good packets at random; it isn't guided by coverage.
+#[test]
+fn random_input() {
+    let header = [proxy_header::SIGNATURE, b"\x21\x11\0\x1b", &[0; 12], b"\x20\0\x0c\x07\0\0\0\0\x22\0\x04SN-1"].concat();
+    let good: [&[u8]; 5] = [
+        b"\x10\x10\0\x04MQTT\x05\x02\0\x3c\0\0\x03dev",
+        b"\x10\x1a\0\x04MQTT\x05\x02\0\x3c\x0a\x27\0\0\0\x64\x26\0\0\0\0\0\x03dev",
+        b"\x32\x0a\0\x03a/b\0\x07\0xy",
+        b"\x82\x09\0\x01\0\0\x03a/b\0",
+        &header,
+    ];
+    assert_eq!(proxy_header::take(&mut BytesMut::from(&header[..])), Ok(Some("SN-1".into())));
+    let mut state = 88172645463325252u64;
+    let mut random = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize % n
+    };
+    let seconds = std::env::var("FUZZ_S").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let (end, mut n) = (Instant::now() + Duration::from_secs(seconds), 0u64);
+    while Instant::now() < end {
+        n += 1;
+        let mut data = good[random(good.len())].to_vec();
+        for _ in 0..random(6) {
+            let at = random(data.len());
+            match random(4) {
+                0 => data[at] = random(256) as u8,
+                1 => data[at] ^= 1 << random(8),
+                2 => data.insert(at, random(256) as u8),
+                _ => data.truncate(at + 1),
+            }
+        }
+        let _ = proxy_header::take(&mut BytesMut::from(&data[..]));
+        let mut buffer = BytesMut::from(&data[..]);
+        while let Ok(Some((first, body))) = take_packet(&mut buffer, 1 << 17) {
+            let _ = read_connect(body.clone());
+            for v in [V311, V5] {
+                let _ = read_filters(body.clone(), v, true);
+                let _ = read_filters(body.clone(), v, false);
+                if let Ok(p) = read_publish(first & 15, body.clone(), v) {
+                    let mut again = BytesMut::from(&write_publish(&p.topic, &p.payload, v)[..]);
+                    let (_, body) = take_packet(&mut again, 1 << 28).unwrap().unwrap();
+                    let q = read_publish(0, body, v).unwrap();
+                    assert_eq!((q.topic, q.payload), (p.topic, p.payload));
+                }
+            }
+        }
+    }
+    println!("{n} inputs");
+}

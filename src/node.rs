@@ -1,0 +1,390 @@
+//! One gateway node: its devices, and the ways to the database and the other
+//! nodes.
+
+use crate::codec::Publish;
+use crate::device::Device;
+use crate::store::{Result, Store, until_done};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper_util::client::legacy::{Client, connect::HttpConnector};
+use hyper_util::rt::TokioExecutor;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
+use tokio_rustls::TlsAcceptor;
+use uuid::Uuid;
+
+const MAX_WAITING: usize = 100_000; // messages waiting for the database; more are dropped
+const BATCH: usize = 5_000;
+const PEER_TIMEOUT: Duration = Duration::from_secs(1); // a node this slow is as good as gone, and everyone waits for it
+const PEER_AVOID: Duration = Duration::from_secs(6);
+
+pub struct Message {
+    pub device: Arc<Device>,
+    pub publish: Publish,
+    pub at: SystemTime,
+}
+
+pub struct Down {
+    pub client: String,
+    pub topic: String,
+    pub payload: Vec<u8>,
+}
+
+pub type Outcome = Cow<'static, str>;
+
+#[derive(Default)]
+struct State {
+    sockets: HashMap<Uuid, Arc<Device>>,
+    devices: HashMap<String, Arc<Device>>, // by client ID, those the directory has
+    epochs: HashMap<Uuid, Arc<Device>>,    // every one the directory has or is getting
+    arrivals: HashMap<String, Arc<Device>>,
+    departures: HashMap<Uuid, String>,
+    waiting: VecDeque<Message>,
+    storing: usize, // taken from `waiting`, not yet stored
+    counts: BTreeMap<&'static str, usize>,
+    silent: HashMap<String, Instant>, // nodes that didn't answer, and until when to leave them alone
+    stopping: bool,
+}
+
+pub struct Node {
+    id: Uuid, // new for each process: a restarted node is another node
+    pub store: Store,
+    url: String,
+    pub max_qos: u8,
+    pub proxies: HashSet<IpAddr>,
+    pub tls: Option<TlsAcceptor>,
+    http: Client<HttpConnector, Full<Bytes>>,
+    state: Mutex<State>,
+    wake_store: Notify,
+    wake_directory: Notify,
+}
+
+fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
+    entry.is_some_and(|d| Arc::ptr_eq(d, device))
+}
+
+impl Node {
+    pub fn new(store: Store, url: String, max_qos: u8, proxies: HashSet<IpAddr>, tls: Option<TlsAcceptor>) -> Result<Node> {
+        let mut tcp = HttpConnector::new();
+        tcp.set_nodelay(true);
+        let http = Client::builder(TokioExecutor::new()).build(tcp);
+        let (state, wake_store, wake_directory) = Default::default();
+        Ok(Node { id: Uuid::new_v4(), store, url, max_qos, proxies, tls, http, state, wake_store, wake_directory })
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Result<()> {
+        self.store.join(self.id, &self.url).await?;
+        tokio::spawn(self.clone().storing());
+        tokio::spawn(self.clone().directory());
+        tokio::spawn(self.clone().heartbeat());
+        Ok(())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn count(&self, what: &'static str, by: usize) {
+        *self.state().counts.entry(what).or_default() += by;
+    }
+
+    pub fn connected(&self, device: &Arc<Device>) {
+        self.state().sockets.insert(device.epoch, device.clone());
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.state().stopping
+    }
+
+    pub async fn stop(&self) {
+        self.state().stopping = true;
+        self.close_all(0x8B); // the server is shutting down
+        sleep(Duration::from_millis(200)).await;
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            let left = {
+                let s = self.state();
+                s.waiting.len() + s.storing
+            };
+            if left == 0 {
+                break;
+            }
+            if Instant::now() > end {
+                eprintln!("stopped with {left} messages not stored");
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        if let Err(e) = self.store.leave(self.id).await {
+            eprintln!("leaving: {e}");
+        }
+    }
+
+    fn close_all(&self, reason: u8) {
+        let all: Vec<_> = self.state().sockets.values().cloned().collect();
+        all.iter().for_each(|d| d.close(reason));
+    }
+
+    // From the devices
+
+    pub fn store_message(&self, m: Message) -> bool {
+        let mut s = self.state();
+        if s.waiting.len() + s.storing >= MAX_WAITING {
+            return false;
+        }
+        s.waiting.push_back(m);
+        self.wake_store.notify_one();
+        true
+    }
+
+    /// One batch at a time: the slower the database, the larger the batches.
+    async fn storing(self: Arc<Self>) {
+        loop {
+            let batch: Vec<Message> = {
+                let mut s = self.state();
+                let n = s.waiting.len().min(BATCH);
+                s.storing = n;
+                s.waiting.drain(..n).collect()
+            };
+            if batch.is_empty() {
+                self.wake_store.notified().await;
+                continue;
+            }
+            until_done!("storing", self.store.add_messages(&batch));
+            for m in &batch {
+                if m.publish.qos > 0 {
+                    m.device.puback(m.publish.packet_id, 0); // only now is it safe
+                }
+            }
+            self.state().storing = 0;
+            self.count("up_stored", batch.len());
+        }
+    }
+
+    // Who is connected
+
+    pub fn arrived(&self, d: &Arc<Device>) {
+        let earlier = {
+            let mut s = self.state();
+            s.epochs.insert(d.epoch, d.clone());
+            s.arrivals.insert(d.client_id().into(), d.clone())
+        };
+        if let Some(earlier) = earlier {
+            earlier.close(0x8E); // twice in one batch
+        }
+        self.wake_directory.notify_one();
+    }
+
+    pub fn gone(&self, d: &Arc<Device>) {
+        let mut s = self.state();
+        s.sockets.remove(&d.epoch);
+        if s.epochs.remove(&d.epoch).is_none() {
+            return; // never registered, or taken over: the row isn't ours
+        }
+        if is(s.devices.get(d.client_id()), d) {
+            s.devices.remove(d.client_id());
+        }
+        if is(s.arrivals.get(d.client_id()), d) {
+            s.arrivals.remove(d.client_id());
+        } else if !s.stopping {
+            s.departures.insert(d.epoch, d.client_id().into());
+            self.wake_directory.notify_one();
+        }
+    }
+
+    async fn directory(self: Arc<Self>) {
+        loop {
+            self.wake_directory.notified().await;
+            let gone = std::mem::take(&mut self.state().departures);
+            if !gone.is_empty() {
+                until_done!("unregistering", self.store.unregister(&gone));
+            }
+            let new = std::mem::take(&mut self.state().arrivals);
+            if !new.is_empty() {
+                self.register(new).await;
+            }
+        }
+    }
+
+    async fn register(self: &Arc<Self>, new: HashMap<String, Arc<Device>>) {
+        let epochs: BTreeMap<String, Uuid> = new.iter().map(|(i, d)| (i.clone(), d.epoch)).collect();
+        let (old, blocked) = until_done!("registering", self.store.register(self.id, &epochs));
+        for (id, d) in new {
+            if blocked.contains(&id) {
+                self.state().epochs.remove(&d.epoch); // it has no row
+                self.count("blocked", 1);
+                d.refuse(0x87, 5);
+                continue;
+            }
+            let here = {
+                let mut s = self.state();
+                let here = s.epochs.contains_key(&d.epoch);
+                if here {
+                    s.devices.insert(id, d.clone());
+                } // or it left while we registered it: gone() has it among the departures
+                here
+            };
+            if here {
+                d.accept(self.max_qos);
+            }
+        }
+        let mut by_node: HashMap<String, Vec<Uuid>> = HashMap::new();
+        for (url, epoch) in old {
+            by_node.entry(url).or_default().push(epoch);
+        }
+        self.take_over(&by_node.remove(&self.url).unwrap_or_default());
+        for (url, epochs) in by_node {
+            let node = self.clone();
+            tokio::spawn(async move { node.tell::<Value>(&url, "taken-over", &epochs).await });
+        }
+    }
+
+    /// These connections' devices have newer ones.
+    pub fn take_over(&self, epochs: &[Uuid]) {
+        for epoch in epochs {
+            let device = {
+                let mut s = self.state();
+                let device = s.epochs.remove(epoch);
+                if let Some(d) = &device {
+                    if is(s.devices.get(d.client_id()), d) {
+                        s.devices.remove(d.client_id());
+                    }
+                    *s.counts.entry("taken_over").or_default() += 1;
+                }
+                device
+            };
+            if let Some(d) = device {
+                d.close(0x8E);
+            }
+        }
+    }
+
+    async fn heartbeat(self: Arc<Self>) {
+        let mut beats = 0;
+        loop {
+            match self.beat(beats).await {
+                Ok(()) => beats += 1,
+                Err(e) => {
+                    beats = 0;
+                    eprintln!("heartbeat: {e}");
+                }
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn beat(&self, beats: usize) -> Result<()> {
+        // Just after the database was away, every node looks dead: give them time before removing any.
+        if !self.store.beat(self.id, beats >= 5).await? {
+            eprintln!("the others gave this node up: its devices must connect again");
+            let joined = self.store.join(self.id, &self.url).await;
+            self.close_all(0x8B);
+            joined?;
+        }
+        for id in self.store.blocked_on(self.id).await? {
+            let device = self.state().devices.get(&id).cloned();
+            if let Some(d) = device {
+                self.count("blocked", 1);
+                d.close(0x98); // administrative action
+            }
+        }
+        Ok(())
+    }
+
+    // To the devices
+
+    /// Sends each message through the node that has the client.
+    pub async fn publish(&self, messages: Vec<Down>) -> Result<Vec<Outcome>> {
+        let mut results = self.deliver(&messages);
+        let elsewhere: Vec<usize> = (0..messages.len()).filter(|&i| results[i] == "offline").collect();
+        if elsewhere.is_empty() {
+            return Ok(results);
+        }
+        let clients: Vec<&str> = elsewhere.iter().map(|&i| messages[i].client.as_str()).collect();
+        let owners = self.store.owners(&clients).await?;
+        let mut by_node: HashMap<&str, Vec<usize>> = HashMap::new();
+        {
+            let (s, now) = (self.state(), Instant::now());
+            for i in elsewhere {
+                if let Some(url) = owners.get(&messages[i].client)
+                    && *url != self.url
+                    && s.silent.get(url).is_none_or(|&until| now > until)
+                {
+                    by_node.entry(url).or_default().push(i);
+                }
+            }
+        }
+        let answers = futures_util::future::join_all(by_node.into_iter().map(async |(url, indexes)| {
+            let body: Vec<_> =
+                indexes.iter().map(|&i| (&messages[i].client, &messages[i].topic, hex::encode(&messages[i].payload))).collect();
+            (self.tell::<Vec<String>>(url, "deliver", &body).await, indexes)
+        }))
+        .await;
+        for (answer, indexes) in answers {
+            // Unknown: it may have been sent, so sending it again here could deliver it twice.
+            let answer = answer.filter(|a| a.len() == indexes.len()).unwrap_or_else(|| vec!["unknown".into(); indexes.len()]);
+            for (i, r) in indexes.into_iter().zip(answer) {
+                results[i] = r.into();
+            }
+        }
+        Ok(results)
+    }
+
+    pub fn deliver(&self, messages: &[Down]) -> Vec<Outcome> {
+        let targets: Vec<_> = {
+            let s = self.state();
+            messages.iter().map(|m| s.devices.get(&m.client).cloned()).collect()
+        };
+        let results: Vec<Outcome> =
+            messages.iter().zip(targets).map(|(m, d)| d.map_or("offline", |d| d.send(&m.topic, &m.payload)).into()).collect();
+        self.count("down_sent", results.iter().filter(|r| *r == "sent").count());
+        results
+    }
+
+    async fn tell<T: DeserializeOwned>(&self, url: &str, what: &str, data: &impl Serialize) -> Option<T> {
+        let answer = async {
+            let request = Request::post(format!("{url}/internal/{what}")).body(serde_json::to_vec(data)?.into())?;
+            let response = self.http.request(request).await?;
+            if !response.status().is_success() {
+                return Err(response.status().to_string().into());
+            }
+            Result::Ok(serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?)
+        };
+        match timeout(PEER_TIMEOUT, answer).await {
+            Ok(Ok(x)) => return Some(x),
+            Ok(Err(e)) => eprintln!("{what} at {url}: {e}"),
+            Err(_) => {
+                eprintln!("{what} at {url}: no answer");
+                self.state().silent.insert(url.into(), Instant::now() + PEER_AVOID);
+            }
+        }
+        None
+    }
+
+    pub fn stats(&self) -> Value {
+        // Clock ticks are 1/100 s and pages 4 KiB on the Linux systems this runs on.
+        let read = |file| std::fs::read_to_string(file).unwrap_or_default();
+        let (statm, stat) = (read("/proc/self/statm"), read("/proc/self/stat"));
+        let number = |s: Option<&str>| s.and_then(|x| x.parse::<u64>().ok()).unwrap_or_default();
+        let after_name = stat.rsplit(')').next().unwrap_or_default();
+        let cpu: u64 = after_name.split_whitespace().skip(11).take(2).map(|x| number(Some(x))).sum();
+        let s = self.state();
+        let mut stats = json!({
+            "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
+            "rss": number(statm.split_whitespace().nth(1)) * 4096, "cpu_s": cpu as f64 / 100.0,
+        });
+        for (k, v) in &s.counts {
+            stats[*k] = json!(v);
+        }
+        stats
+    }
+}

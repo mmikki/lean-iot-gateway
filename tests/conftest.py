@@ -1,0 +1,145 @@
+"""Starts real gateway processes against a real PostgreSQL: scripts/check.sh component."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import time
+import urllib.request
+import uuid
+
+import mqtt as m
+import psycopg
+import pytest
+
+DB = os.environ["DB"]
+
+
+def wait_for(check, seconds=10, what="condition"):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError(f"no {what} within {seconds} s")
+
+
+class Gateway:
+    def __init__(self, mqtt: int, http: int, **env):
+        self.mqtt, self.http = mqtt, http
+        self.p = subprocess.Popen(["lean-iot-gateway"], env={**os.environ, "MQTT_PORT": str(mqtt), "HTTP_PORT": str(http), **env})
+        wait_for(self.up, what="gateway")
+
+    def up(self):
+        assert self.p.poll() is None, "the gateway ended"
+        try:
+            socket.create_connection(("127.0.0.1", self.mqtt), 1).close()
+            return True
+        except OSError:
+            return False
+
+    def get(self, path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.http}{path}", timeout=10) as r:
+            return json.load(r)
+
+    def call(self, method, path):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", method=method)
+        with urllib.request.urlopen(request, timeout=10) as r:
+            return json.load(r)
+
+    def publish(self, *messages):
+        body = json.dumps([{"client": c, "topic": t, "payload": p} for c, t, p in messages]).encode()
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.http}/publish", body, timeout=10) as r:
+            return json.load(r)
+
+    def stop(self, sig=signal.SIGTERM):
+        self.p.send_signal(signal.SIGCONT)
+        self.p.send_signal(sig)
+        self.p.wait(15)
+
+
+class Raw:
+    """A device that sends exactly the bytes a test says."""
+
+    def __init__(self, port, client_id="", version=m.V5, keepalive=60, props=b"", connect=True, dial=None):
+        self.s = dial() if dial else socket.create_connection(("127.0.0.1", port), 5)
+        self.version, self.buffer = version, b""
+        if connect:
+            self.s.sendall(self.connect_packet(client_id, version, keepalive, props))
+            kind, _, body = self.read()
+            assert kind == m.CONNACK
+            self.code = body[1]
+
+    @staticmethod
+    def connect_packet(client_id, version=m.V5, keepalive=60, props=b""):
+        return m.packet(m.CONNECT, m.string("MQTT") + bytes([version, 2]) + keepalive.to_bytes(2)
+                        + (m.varint(len(props)) + props if version == m.V5 else b"") + m.string(client_id))
+
+    def publish(self, topic, payload, qos=0, packet_id=1, retain=0):
+        self.s.sendall(m.packet(m.PUBLISH, m.string(topic) + (packet_id.to_bytes(2) if qos else b"")
+                                + (b"\0" if self.version == m.V5 else b"") + payload, qos << 1 | retain))
+
+    def read(self, timeout=5):
+        """(kind, flags, body), or None once the server has closed."""
+        self.s.settimeout(timeout)
+        while True:
+            if len(self.buffer) > 1:
+                got = m.read_varint(self.buffer, 1)
+                if got and len(self.buffer) >= sum(got):
+                    size, at = got
+                    first, body = self.buffer[0], self.buffer[at:at + size]
+                    self.buffer = self.buffer[at + size:]
+                    return first >> 4, first & 15, body
+            try:
+                data = self.s.recv(65536)
+            except ConnectionResetError:
+                return None
+            if not data:
+                return None
+            self.buffer += data
+
+    def closed_with(self):
+        """The reason code of the DISCONNECT, or None if it only closed."""
+        got = self.read()
+        if got is None:
+            return None
+        assert got[0] == m.DISCONNECT, got
+        assert self.read() is None
+        return got[2][0]
+
+
+@pytest.fixture(scope="session")
+def nodes():
+    a, b = Gateway(18830, 18080), Gateway(18831, 18081)
+    yield a, b
+    a.stop()
+    b.stop()
+
+
+@pytest.fixture(scope="session")
+def qos1():
+    g = Gateway(18832, 18082, MAX_QOS="1")
+    yield g
+    g.stop()
+
+
+@pytest.fixture
+def name():
+    return f"dev-{uuid.uuid4().hex[:8]}"
+
+
+@pytest.fixture
+def db():
+    with psycopg.connect(DB, autocommit=True) as c:
+        yield c
+
+
+@pytest.fixture
+def stored(db):
+    def count(client, n):
+        return wait_for(lambda: (rows := db.execute(
+            "SELECT topic, payload FROM message WHERE client_id = %s ORDER BY id", (client,)).fetchall())
+            and len(rows) >= n and rows, what=f"{n} messages of {client}")
+    return count

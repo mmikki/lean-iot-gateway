@@ -1,0 +1,13 @@
+# The tests only: the gateway is Rust.
+[tool.ruff]
+line-length = 152
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B023"]     # closures called at once, inside the loop
+
+[tool.pytest.ini_options]
+cache_dir = "/tmp/pytest"

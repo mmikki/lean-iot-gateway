@@ -1,0 +1,86 @@
+#!/bin/bash
+# Every check of this project, the same here and in GitHub (.github/workflows/check.yml). Needs Podman only.
+#   scripts/check.sh           what a change must pass: lint unit component vulnerabilities
+#   scripts/check.sh quick     lint unit, for every save
+#   scripts/check.sh STEP...   lint unit component vulnerabilities real-client
+# Each part's output is in build/check/PART.log. Never run two at once: they use the same names.
+# real-client needs the device image of lean-iot-cloud-demo: `./demo.sh up` there builds it.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+image=localhost/lean-iot-gateway
+device=localhost/lean-iot-cloud-demo-device:dev
+postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+log=build/check; mkdir -p $log
+
+# The parts of the steps. Those of one step don't depend on each other.
+lint-rust() {     # the two volumes make the second time quick
+    podman run --rm -v lean-iot-gateway-lint:/target -v lean-iot-gateway-registry:/usr/local/cargo/registry -e CARGO_TARGET_DIR=/target $image:rust \
+        sh -c 'cargo fmt --check && cargo clippy --locked -q --all-targets -- -D warnings'
+}
+lint-python() { podman run --rm -v "$PWD:/w:ro,z" -w /w $image:tests sh -c 'python -m ensurepip >/dev/null; python -m pip install -q --root-user-action=ignore ruff==0.17.8 2>/dev/null; ruff check --no-cache .'; }
+lint-shell() { bash -n scripts/check.sh; }
+unit() { podman run --rm --network none $image:rust /unit-tests; }
+vulnerabilities-packages() { podman run --rm -v "$PWD:/w:ro,z" $trivy fs -q --scanners vuln,secret --skip-dirs build --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /w; }
+vulnerabilities-image() {
+    podman save -q -o build/image.tar $image:tests && podman run --rm -v "$PWD/build/image.tar:/image.tar:ro,z" $trivy image -q --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --input /image.tar
+    local result=$?; rm -f build/image.tar; return $result
+}
+
+pod_up() {        # pod_up OPTIONS...: the pod $pod with a new database. It goes when this part ends.
+    trap 'podman pod rm -f -t 1 "$pod"; podman volume rm -f "$pod"' EXIT
+    podman pod rm -f -t 1 "$pod"
+    podman pod create --name "$pod" "$@" && podman run -d --pod "$pod" --name "$pod-db" --shm-size 256m -e POSTGRES_HOST_AUTH_METHOD=trust \
+        $postgres -c max_connections=200 || return 1
+    # Over TCP: while it sets itself up, it answers on its Unix socket only.
+    local n; for n in {1..150}; do podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres && return; sleep 0.2; done
+    echo "no database"; return 1
+}
+in_pod() { podman run --pod "$pod" -e DB="host=127.0.0.1 user=postgres dbname=postgres" "$@"; }
+
+component() {     # component FILE: one file of tests, with its own database
+    pod=lean-iot-gateway-$1; pod_up || return 1
+    mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
+    in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
+}
+real-client() {
+    pod=lean-iot-gateway-real-client; podman volume rm -f $pod; podman volume create $pod
+    podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device python3 /usr/local/lib/demo/factory.py || return 1
+    pod_up --add-host emqx:127.0.0.1 || return 1              # the name in the server's certificate
+    in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e MAX_QOS=1 -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
+        -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -v "$pod:/out" $device \
+        sh -c 'ln -s /out/devices /devices; exec python3 /usr/local/lib/demo/run_devices.py'
+    in_pod --rm $image:tests python tests/real_client.py; local result=$?
+    echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 32 | cut -c 1-300
+    return $result
+}
+
+build() {
+    podman build -q --target rust -t $image:rust . >$log/build.log 2>&1 && podman build -q --target tests -t $image:tests . >>$log/build.log 2>&1 ||
+        { tail -30 $log/build.log; echo "FAILED  build"; exit 1; }
+}
+
+running=(); failed=0
+start() {         # start PART [ARGUMENT], in the background
+    local name=${2:-$1}
+    ( start=$SECONDS; if ( "$@" ) >"$log/$name.log" 2>&1; then echo "ok      $name ($((SECONDS - start)) s)"; else echo "FAILED  $name ($((SECONDS - start)) s): $log/$name.log"; exit 1; fi ) &
+    running+=($!)
+}
+finish() { local p; for p in "${running[@]}"; do wait "$p" || failed=1; done; running=(); }
+
+[ $# -gt 0 ] || set -- lint unit component vulnerabilities
+[ "$*" != quick ] || set -- lint unit
+for s; do case $s in lint | unit | component | vulnerabilities | real-client) ;; *) sed -n '2,7p' "$0"; exit 2 ;; esac; done
+build
+for s; do
+    case $s in
+    lint) start lint-rust; start lint-python; start lint-shell ;;       # beside the unit tests
+    unit) start unit; finish ;;
+    component) finish; for f in tests/test_*.py; do start component "$(basename "$f" .py)"; done; finish ;;
+    vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
+    real-client) finish; start real-client; finish ;;
+    esac
+done
+finish
+[ $failed = 0 ] && echo "all passed" || { echo "something failed"; exit 1; }

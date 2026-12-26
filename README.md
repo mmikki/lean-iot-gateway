@@ -4,8 +4,9 @@ A small MQTT server for devices that use
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client). Devices talk to the cloud and the cloud
 talks to devices, over mutual TLS. Devices never talk to each other, so it needs no message broker.
 
-> **Status: a plan. There is no code here yet.** The first milestone is to prove that the real client works
-> with it in full: [docs/compatibility.md](docs/compatibility.md). Until then, use Mosquitto or EMQX.
+> **Status: a skeleton.** The code is the Rust gateway of the proof of concept, unchanged. The first milestone is to
+> prove that the real client works with it in full: [docs/compatibility.md](docs/compatibility.md) says what is missing.
+> Until then, use Mosquitto or EMQX. Its HTTP interface has no authentication: never expose it.
 
 ## How it works
 
@@ -27,6 +28,21 @@ device ──────────────────────>  gate
 - **Not a whole cloud.** What a registration, a configuration or a command *means* is the back end's to decide.
   The gateway carries them, and enforces who may send and receive what.
 - **Not ready for production.** The aim is a reference server, tested as a production server should be.
+
+## Checking it
+
+`scripts/check.sh` runs what a change must pass, the same here and on GitHub. It needs Podman only, and takes about two
+minutes, more the first time.
+
+| Step | What it checks |
+|---|---|
+| `lint` | Format, and the compilers' and linters' warnings |
+| `unit` | The parsers alone: known packets, and random input |
+| `component` | Real gateways and a real PostgreSQL, tested from outside, in Python ([tests/](tests/)) |
+| `vulnerabilities` | Known faults in the packages and the image |
+| `real-client` | The real lean-c-iot-client over mutual TLS. Not on GitHub: it needs an image that lean-iot-cloud-demo builds |
+
+`scripts/check.sh quick` runs the first two, for every save.
 
 ## Where it comes from
 
