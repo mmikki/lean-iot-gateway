@@ -104,7 +104,7 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | In the proof of concept's command service, tested. Not a part of the gateway | C, A |
 | B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
 | B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}` | Must | Real client, but not letting it in again. That: tested | C |
-| B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each | Must | **Missing:** no authentication | C |
+| B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | **Missing:** no authentication | C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Totals only, for each node | C |
 

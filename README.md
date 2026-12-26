@@ -29,6 +29,11 @@ device ──────────────────────>  gate
   The gateway carries them, and enforces who may send and receive what.
 - **Not ready for production.** The aim is a reference server, tested as a production server should be.
 
+## Security
+
+[docs/security.md](docs/security.md) says what is protected, from whom and why, for the whole system: devices, gateway, back end and
+people. It also says what is missing. Today the biggest gap is that the HTTP interface has no authentication.
+
 ## Checking it
 
 `scripts/check.sh` runs what a change must pass, the same here and on GitHub. It needs Podman only, and takes about two

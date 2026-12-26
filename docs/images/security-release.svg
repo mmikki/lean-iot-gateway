@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 520" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="A new device registers, is held, checked, released by two people, and only then gets commands. Whichever single part is broken, the device stays limited.">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2933"/></marker></defs>
+  <rect width="1100" height="520" fill="#ffffff"/>
+  <rect x="15" y="15" width="150" height="38" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
+  <text x="90.0" y="39.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">Device</text>
+  <polyline points="90,53 90,512" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="255" y="15" width="150" height="38" rx="6" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
+  <text x="330.0" y="39.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">Gateway</text>
+  <polyline points="330,53 330,512" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="485" y="15" width="150" height="38" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
+  <text x="560.0" y="39.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">Device service</text>
+  <polyline points="560,53 560,512" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="715" y="15" width="150" height="38" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
+  <text x="790.0" y="39.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">Release service</text>
+  <polyline points="790,53 790,512" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="925" y="15" width="150" height="38" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
+  <text x="1000.0" y="39.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">People</text>
+  <polyline points="1000,53 1000,512" fill="none" stroke="#1f2933" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <polyline points="90,85 330,85" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="210.0" y="78" font-size="12" text-anchor="middle" fill="#1f2933">connects</text>
+  <rect x="262" y="93" width="136" height="36" rx="4" fill="#fef3c7" stroke="#b45309"/>
+  <text x="330" y="108" font-size="11" text-anchor="middle" fill="#1f2933">certificate from our</text>
+  <text x="330" y="122" font-size="11" text-anchor="middle" fill="#1f2933">device CA? Shut out?</text>
+  <polyline points="90,150 330,150" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="210.0" y="143" font-size="12" text-anchor="middle" fill="#1f2933">registers</text>
+  <rect x="262" y="158" width="136" height="36" rx="4" fill="#fef3c7" stroke="#b45309"/>
+  <text x="330" y="173" font-size="11" text-anchor="middle" fill="#1f2933">limited: allowed.</text>
+  <text x="330" y="187" font-size="11" text-anchor="middle" fill="#1f2933">Telemetry: dropped</text>
+  <polyline points="330,215 560,215" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="445.0" y="208" font-size="12" text-anchor="middle" fill="#1f2933">registration, stored</text>
+  <polyline points="560,250 330,250" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="445.0" y="243" font-size="12" text-anchor="middle" fill="#1f2933">answer: hold</text>
+  <rect x="262" y="258" width="136" height="36" rx="4" fill="#fef3c7" stroke="#b45309"/>
+  <text x="330" y="273" font-size="11" text-anchor="middle" fill="#1f2933">token has the</text>
+  <text x="330" y="287" font-size="11" text-anchor="middle" fill="#1f2933">right register?</text>
+  <polyline points="560,315 790,315" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="675.0" y="308" font-size="12" text-anchor="middle" fill="#1f2933">known, right software</text>
+  <polyline points="790,345 1000,345" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="895.0" y="338" font-size="12" text-anchor="middle" fill="#1f2933">please decide</text>
+  <polyline points="1000,375 790,375" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="895.0" y="368" font-size="12" text-anchor="middle" fill="#1f2933">yes, from two people</text>
+  <polyline points="790,405 330,405" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="560.0" y="398" font-size="12" text-anchor="middle" fill="#1f2933">release</text>
+  <rect x="262" y="413" width="136" height="36" rx="4" fill="#fef3c7" stroke="#b45309"/>
+  <text x="330" y="428" font-size="11" text-anchor="middle" fill="#1f2933">token has the</text>
+  <text x="330" y="442" font-size="11" text-anchor="middle" fill="#1f2933">right release?</text>
+  <polyline points="560,478 330,478" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="445.0" y="471" font-size="12" text-anchor="middle" fill="#1f2933">sees the release, answers: stored</text>
+  <polyline points="330,500 90,500" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="210.0" y="493" font-size="12" text-anchor="middle" fill="#1f2933">stored: now it works</text>
+</svg>
