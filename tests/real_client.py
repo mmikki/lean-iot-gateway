@@ -1,18 +1,25 @@
 """Plays the cloud for one real device, lean-c-iot-client's reference
 application. scripts/check.sh real-client runs both:
 real_client.py limits     it is held, released, commanded, held again and shut out
-real_client.py outage     the database takes nothing for a minute"""
+real_client.py outage     the database takes nothing for a minute
+real_client.py clean      as outage, but it asks for no kept session
+real_client.py full       as outage, while another device has filled the gateway's buffer"""
 
 import base64
 import json
 import os
+import socket
+import ssl
 import sys
+import threading
 import time
 import urllib.request
 from itertools import count
 from pathlib import Path
 
+import mqtt as m
 import psycopg
+from conftest import Raw
 
 API, SERIAL = "http://127.0.0.1:8080", "DEMO-0001"
 TOKEN = {"Authorization": "Bearer " + Path("/keys/access/everything").read_text().strip()}
@@ -29,8 +36,8 @@ def publish(topic, message):
         return json.load(r)[0]
 
 
-def put(what, method="PUT"):
-    urllib.request.urlopen(urllib.request.Request(f"{API}/{what}/{SERIAL}", headers=TOKEN, method=method), timeout=5).close()
+def put(what, method="PUT", client=SERIAL):
+    urllib.request.urlopen(urllib.request.Request(f"{API}/{what}/{client}", headers=TOKEN, method=method), timeout=5).close()
 
 
 def check(ok, what):
@@ -60,6 +67,38 @@ def answer(result):
     return publish("register/ack", {"v": 1, "req": req, "result": result})
 
 
+def events(name):
+    """What the device's own log says."""
+    lines = [x.removeprefix(SERIAL) for x in Path("/keys/device.log").read_text().splitlines() if x.startswith(SERIAL + " {") and x.endswith("}")]
+    return [e for e in map(json.loads, lines) if e["event"] == name]
+
+
+def wait_for(look, what, seconds=20):
+    end = time.monotonic() + seconds
+    while not look():
+        if time.monotonic() > end:
+            check(False, what)
+        time.sleep(0.1)
+    check(True, what)
+
+
+def results():
+    """Of its messages with QoS 1. 1: acknowledged, 2: refused, 3: not known to have arrived, 4: expired"""
+    return [e["result"] for e in events("app.published") if e["result"] != 0]
+
+
+def replies(c):
+    """The commands whose replies are stored, each as often as it is."""
+    rows = c.execute("SELECT payload FROM message WHERE topic = %s ORDER BY id", (f"d2c/{SERIAL}/reply",))
+    return sorted(json.loads(p)["id"] for p, in rows)
+
+
+def released():
+    put("released")
+    check(answer("stored") == "sent", "registered and released")
+    time.sleep(3)                                       # its node knows by then, and won't ask the database
+
+
 device_says.seen = 0
 ids = count(1)
 
@@ -87,9 +126,7 @@ def limits():
 
 
 def outage():
-    put("released")
-    check(answer("stored") == "sent", "registered and released")
-    time.sleep(3)                                       # its node knows by then, and won't ask the database
+    released()
     with psycopg.connect(os.environ["DB"]) as c:
         c.execute("LOCK TABLE message, session, node, released, blocked IN ACCESS EXCLUSIVE MODE")
         start = time.monotonic()
@@ -110,5 +147,54 @@ def outage():
     check(True, "and it answers a command")
 
 
+def clean():
+    """Without a session it can't send again what wasn't acknowledged. It must say so, and go on."""
+    check(events("mqtt.connect_sent")[0]["clean_session"], "it asked for a clean session")
+    released()
+    with psycopg.connect(os.environ["DB"]) as c:
+        c.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+        check([ping() for _ in range(3)] == ["sent"] * 3, "three commands while the database takes no messages")
+        wait_for(lambda: results() == [3, 3, 3], "it gives the connection up, and reports that "
+                 "all three replies may not have arrived", 50)
+    again = json.loads(device_says("register", 60))["req"]
+    check(publish("register/ack", {"v": 1, "req": again, "result": "stored"}) == "sent" and ping() == "sent", "registered again")
+    wait_for(lambda: results() == [3, 3, 3, 1], "it answers a command, and gets the acknowledgement")
+    with psycopg.connect(os.environ["DB"]) as c:
+        check(replies(c) == [1, 2, 3, 4], "the first three were stored after all, and nothing was sent twice")
+
+
+def full():
+    """The device isn't to blame for the full buffer, and must lose nothing."""
+    released()
+    context = ssl.create_default_context(cafile="/keys/emqx/platform-ca.pem")
+    context.check_hostname = False
+    context.load_cert_chain("/keys/model/model.pem", "/keys/model/model.key")
+    put("released", client="MODEL-0001")
+    other = Raw(8883, "MODEL-0001", dial=lambda: context.wrap_socket(socket.create_connection(("127.0.0.1", 8883), 5)))
+    other.s.settimeout(120)
+    with psycopg.connect(os.environ["DB"]) as c:
+        c.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+        start = time.monotonic()
+        threading.Thread(target=lambda: [other.publish("d2c/MODEL-0001/x", b"x" * 100_000, 1, i) for i in range(1, 101)], daemon=True).start()
+        wait_for(lambda: get("/stats").get("up_waited", 0) >= 1, "another device has filled the buffer")
+        check([ping() for _ in range(3)] == ["sent"] * 3, "three commands reach the device")
+        wait_for(lambda: len(events("app.command")) == 3 and get("/stats")["up_waited"] >= 2, "it replies, and the gateway doesn't read that")
+        wait_for(lambda: events("conn.failed"), "without an acknowledgement, it gives the connection up", 50)
+        time.sleep(max(0, 60 - (time.monotonic() - start)))
+        stats = get("/stats")
+        check(stats["waiting_bytes"] <= 1 << 20 and results() == [], f"after a minute {stats['waiting_bytes']} bytes wait, and it was told nothing")
+    back = time.monotonic()
+    check([other.read(60) for _ in range(100)] == [(m.PUBACK, 0, i.to_bytes(2)) for i in range(1, 101)], "the other device's 100 messages are stored")
+    wait_for(lambda: results() == [1, 1, 1], "its three replies are acknowledged, none refused or given up", 90)
+    print(f"{time.monotonic() - back:.1f} s after the database came back")
+    again = json.loads(device_says("register", 60))["req"]
+    publish("register/ack", {"v": 1, "req": again, "result": "stored"})
+    check(ping() == "sent", "registered again")
+    wait_for(lambda: results() == [1] * 4, "and it answers a command")
+    with psycopg.connect(os.environ["DB"]) as c:
+        check(set(replies(c)) == {1, 2, 3, 4}, "all replies are stored")
+    check(not [e for e in events("conn.failed") if e["refusals"]], "it was never refused")
+
+
 req = json.loads(device_says("register"))["req"]
-{"limits": limits, "outage": outage}[sys.argv[1]]()
+{"limits": limits, "outage": outage, "clean": clean, "full": full}[sys.argv[1]]()

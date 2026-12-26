@@ -81,10 +81,10 @@ report, answered a command, and backed off as it should when it was blocked and 
 | M2 | MQTT 3.1.1, which the client has as a build option (MQTT-2) | Should | Tested with paho. That build of the client: never tried | C, A |
 | M3 | CONNACK announces what is missing: no retained messages, no shared subscriptions, session expiry 0, the largest packet | Must | Tested | C |
 | M4 | **QoS 1 up:** PUBACK only once the message is stored | Must | Real client | C, A |
-| M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6). With a clean session, it reports them as lost | Must | Real client: three messages under way are sent again. A clean session: never tried | C, A |
+| M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6). With a clean session, it reports them as lost | Must | Real client: three messages under way are sent again. With a clean session it reports them as perhaps lost, and goes on | C, A |
 | M6 | QoS 1 subscriptions are granted QoS 0. The client accepts that | Must | Real client | C, A |
 | M7 | The keep-alive the client asks for, at most 20 minutes. Silence for 1.5 times that ends the connection (0x8D) | Must | Tested | C |
-| M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | It stops reading while its buffer is full ([how](#decided)): tested. Real client: the database takes nothing for a minute, and nothing is lost. A full buffer: never tried with it | U, C, A |
+| M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | It stops reading while its buffer is full ([how](#decided)): tested. Real client: the database takes nothing for a minute, and nothing is lost, also when another device has filled the buffer | U, C, A |
 | M9 | A shutdown or a lost node says 0x8B where it can, so devices return at their normal pace | Must | Tested | C, A |
 | M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
 | M11 | Nothing larger than the device's Maximum Packet Size (1,024 bytes by default) is sent. The sender is told `too_large` | Must | Tested | U, C |

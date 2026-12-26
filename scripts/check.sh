@@ -56,10 +56,12 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
     [ "$1" = milestone ] ||       # it starts its nodes itself
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
-        -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
+        -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
-    podman run -d --pod "$pod" --name "$pod-device" --user 0 -v "$pod:/out" $device \
-        sh -c 'ln -s /out/devices /devices; python3 /usr/local/lib/demo/run_devices.py | tee /out/device.log'
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" $device \
+        sh -c 'ln -s /out/devices /devices
+            [ $SCENARIO != clean ] || sed -i "s/\"--session-expiry\", \"3600\"/\"--clean\"/" /usr/local/lib/demo/run_devices.py
+            python3 /usr/local/lib/demo/run_devices.py | tee /out/device.log'
     local script="tests/real_client.py $1"; [ "$1" != milestone ] || script=tests/milestone.py
     in_pod --rm -v "$pod:/keys:ro" $image:tests python $script; local result=$?
     echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 60 | cut -c 1-300
@@ -89,7 +91,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; finish ;;
+    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; finish ;;
     esac
 done
 finish
