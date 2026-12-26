@@ -67,6 +67,8 @@ def cloud(pki, tmp_path_factory):
         shutil.copy(pki / f"server.{kind}", home)
     nodes = [Gateway(p, 18084 + i, TLS_CERT=f"{home}/server.pem", TLS_KEY=f"{home}/server.key", TLS_CLIENT_CA=f"{pki}/ca.pem")
              for i, p in enumerate((PORT, PORT + 1))]
+    for serial in ("SN-1", "SN-3"):
+        nodes[0].call("PUT", f"/released/{serial}")
     yield nodes, home
     for g in nodes:
         g.stop()

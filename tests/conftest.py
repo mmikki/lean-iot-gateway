@@ -126,8 +126,11 @@ def qos1():
 
 
 @pytest.fixture
-def name():
-    return f"dev-{uuid.uuid4().hex[:8]}"
+def name(nodes, db):
+    """A released device. NAMEa and NAMEb are released too. tests/test_limits.py is about the others."""
+    name = f"dev-{uuid.uuid4().hex[:8]}"
+    db.execute("INSERT INTO released (client_id) VALUES (%s), (%s), (%s)", (name, name + "a", name + "b"))  # `nodes` made the table
+    return name
 
 
 @pytest.fixture

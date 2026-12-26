@@ -3,6 +3,7 @@
 
 mod codec;
 mod device;
+mod limits;
 mod node;
 mod proxy_header;
 mod store;
@@ -98,10 +99,16 @@ async fn block(node: Arc<Node>, client: String, block: bool) -> Result<Json<Valu
     Ok(Json(json!({"blocked": block})))
 }
 
+async fn release(node: Arc<Node>, client: String, release: bool) -> Result<Json<Value>, Failure> {
+    node.store.release(&client, release).await.map_err(failed)?;
+    Ok(Json(json!({"released": release})))
+}
+
 async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
     let body: Vec<(String, String, String)> = parse(body)?;
     let read = |(client, topic, payload)| Ok(Down { client, topic, payload: hex::decode::<String>(payload).map_err(bad)? });
-    Ok(Json(node.deliver(&body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?)))
+    let messages = body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?;
+    node.deliver(&messages).await.map(Json).map_err(failed)
 }
 
 async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Failure> {
@@ -120,6 +127,11 @@ fn api(node: Arc<Node>) -> Router {
             "/blocked/{client}",
             put(async |State(n): App, Path(c): Path<String>| block(n, c, true).await)
                 .delete(async |State(n): App, Path(c): Path<String>| block(n, c, false).await),
+        )
+        .route(
+            "/released/{client}",
+            put(async |State(n): App, Path(c): Path<String>| release(n, c, true).await)
+                .delete(async |State(n): App, Path(c): Path<String>| release(n, c, false).await),
         )
         .route("/ready", get(ready))
         .route("/stats", get(async |State(n): App| Json(n.stats())))

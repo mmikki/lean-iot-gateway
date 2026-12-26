@@ -3,7 +3,8 @@
 
 use crate::codec::Publish;
 use crate::device::Device;
-use crate::store::{Result, Store, until_done};
+use crate::limits;
+use crate::store::{Registered, Result, Store, until_done};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
@@ -31,6 +32,13 @@ pub struct Message {
     pub device: Arc<Device>,
     pub publish: Publish,
     pub at: SystemTime,
+}
+
+impl Message {
+    /// Not one that every device may send. Its topic is d2c/{serial}/..., which src/device.rs has checked.
+    fn needs_release(&self) -> bool {
+        !limits::may_send(self.publish.topic.splitn(3, '/').nth(2).unwrap_or_default())
+    }
 }
 
 pub struct Down {
@@ -159,14 +167,30 @@ impl Node {
                 self.wake_store.notified().await;
                 continue;
             }
-            until_done!("storing", self.store.add_messages(&batch));
+            // The back end releases a device, then tells it, and the device sends at once. This node may not have heard
+            // of the release yet: so only the database's word drops a message.
+            let doubtful: Vec<&str> =
+                batch.iter().filter(|m| m.needs_release() && !m.device.released()).map(|m| m.device.client_id()).collect();
+            let mut held = HashSet::new();
+            if !doubtful.is_empty() {
+                let released = until_done!("asking who is released", self.store.released(&doubtful));
+                held.extend(doubtful.into_iter().filter(|&id| !released.contains(id)));
+            }
+            let allowed: Vec<&Message> =
+                batch.iter().filter(|m| !(held.contains(m.device.client_id()) && m.needs_release())).collect();
+            if !allowed.is_empty() {
+                until_done!("storing", self.store.add_messages(&allowed));
+            }
+            // Also those of held devices, which are dropped. The client sends a message again after a lost connection, before
+            // it knows that it is held, and a refusal could keep it away for 10 minutes.
             for m in &batch {
                 if m.publish.qos > 0 {
                     m.device.puback(m.publish.packet_id, 0); // only now is it safe
                 }
             }
             self.state().storing = 0;
-            self.count("up_stored", batch.len());
+            self.count("up_stored", allowed.len());
+            self.count("up_held", batch.len() - allowed.len());
         }
     }
 
@@ -217,7 +241,7 @@ impl Node {
 
     async fn register(self: &Arc<Self>, new: HashMap<String, Arc<Device>>) {
         let epochs: BTreeMap<String, Uuid> = new.iter().map(|(i, d)| (i.clone(), d.epoch)).collect();
-        let (old, blocked) = until_done!("registering", self.store.register(self.id, &epochs));
+        let Registered { replaced, blocked, released } = until_done!("registering", self.store.register(self.id, &epochs));
         for (id, d) in new {
             if blocked.contains(&id) {
                 self.state().epochs.remove(&d.epoch); // it has no row
@@ -225,6 +249,7 @@ impl Node {
                 d.refuse(0x87, 5);
                 continue;
             }
+            d.set_released(released.contains(&id));
             let here = {
                 let mut s = self.state();
                 let here = s.epochs.contains_key(&d.epoch);
@@ -238,7 +263,7 @@ impl Node {
             }
         }
         let mut by_node: HashMap<String, Vec<Uuid>> = HashMap::new();
-        for (url, epoch) in old {
+        for (url, epoch) in replaced {
             by_node.entry(url).or_default().push(epoch);
         }
         self.take_over(&by_node.remove(&self.url).unwrap_or_default());
@@ -290,6 +315,11 @@ impl Node {
             self.close_all(0x8B);
             joined?;
         }
+        for (epoch, released) in self.store.released_on(self.id).await? {
+            if let Some(d) = self.state().epochs.get(&epoch) {
+                d.set_released(released);
+            }
+        }
         for id in self.store.blocked_on(self.id).await? {
             let device = self.state().devices.get(&id).cloned();
             if let Some(d) = device {
@@ -304,7 +334,7 @@ impl Node {
 
     /// Sends each message through the node that has the client.
     pub async fn publish(&self, messages: Vec<Down>) -> Result<Vec<Outcome>> {
-        let mut results = self.deliver(&messages);
+        let mut results = self.deliver(&messages).await?;
         let elsewhere: Vec<usize> = (0..messages.len()).filter(|&i| results[i] == "offline").collect();
         if elsewhere.is_empty() {
             return Ok(results);
@@ -339,15 +369,36 @@ impl Node {
         Ok(results)
     }
 
-    pub fn deliver(&self, messages: &[Down]) -> Vec<Outcome> {
+    /// Decides about all of them before it sends the first: an error means that nothing was sent.
+    pub async fn deliver(&self, messages: &[Down]) -> Result<Vec<Outcome>> {
         let targets: Vec<_> = {
             let s = self.state();
             messages.iter().map(|m| s.devices.get(&m.client).cloned()).collect()
         };
-        let results: Vec<Outcome> =
-            messages.iter().zip(targets).map(|(m, d)| d.map_or("offline", |d| d.send(&m.topic, &m.payload)).into()).collect();
+        let needs_release = |m: &Down| !limits::may_receive(m.topic.splitn(3, '/').nth(2).unwrap_or_default());
+        let doubtful: Vec<&str> = messages
+            .iter()
+            .zip(&targets)
+            .filter(|(m, d)| d.as_ref().is_some_and(|d| !d.released()) && needs_release(m))
+            .map(|(m, _)| m.client.as_str())
+            .collect();
+        let mut held = HashSet::new();
+        if !doubtful.is_empty() {
+            let released = self.store.released(&doubtful).await?; // the database's word, as in storing()
+            held.extend(doubtful.into_iter().filter(|&id| !released.contains(id)));
+        }
+        let results: Vec<Outcome> = messages
+            .iter()
+            .zip(targets)
+            .map(|(m, d)| match d {
+                None => "offline".into(),
+                Some(_) if held.contains(m.client.as_str()) && needs_release(m) => "held".into(),
+                Some(d) => d.send(&m.topic, &m.payload).into(),
+            })
+            .collect();
         self.count("down_sent", results.iter().filter(|r| *r == "sent").count());
-        results
+        self.count("down_held", results.iter().filter(|r| *r == "held").count());
+        Ok(results)
     }
 
     async fn tell<T: DeserializeOwned>(&self, url: &str, what: &str, data: &impl Serialize) -> Option<T> {

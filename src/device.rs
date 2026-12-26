@@ -4,6 +4,7 @@ use crate::codec::{self as m, Error};
 use crate::node::{Message, Node};
 use crate::{proxy_header, tls};
 use bytes::BytesMut;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -40,6 +41,7 @@ pub struct Device {
     pub epoch: Uuid,
     identity: OnceLock<Identity>,
     certified: OnceLock<String>, // the certificate's serial number, if TLS ends here
+    released: AtomicBool,        // as this node last heard. Before it refuses anything, it asks the database
     state: Mutex<State>,
     wake: Notify,    // something to write, or closed
     closing: Notify, // for a writer that is stuck
@@ -153,6 +155,7 @@ impl Device {
             epoch: Uuid::new_v4(),
             identity: OnceLock::new(),
             certified: OnceLock::new(),
+            released: AtomicBool::new(false),
             state: Mutex::default(),
             wake: Notify::new(),
             closing: Notify::new(),
@@ -163,6 +166,14 @@ impl Device {
     /// Empty until CONNECT.
     pub fn client_id(&self) -> &str {
         self.identity.get().map_or("", |i| &i.client_id)
+    }
+
+    pub fn released(&self) -> bool {
+        self.released.load(Relaxed)
+    }
+
+    pub fn set_released(&self, released: bool) {
+        self.released.store(released, Relaxed);
     }
 
     fn version(&self) -> u8 {

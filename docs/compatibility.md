@@ -14,18 +14,17 @@ disagree with this page, they are right.
 **The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
 report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
 
-**Three things must change before it is compatible:**
+**Two things must change before it is compatible:**
 
-1. **There are no limited devices** ([A2 to A5](#what-a-device-may-do)). The client's security model needs every device to be
-   limited to registration, configuration and maintenance until the cloud releases it. The gateway lets every device use
-   all of its own topics.
-2. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
+1. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
    with "quota exceeded" (0x97). The client takes that as final: it drops the message, and if the connection ends within a
    minute, waits about 10 minutes.
-3. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
+2. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
 
-**Done since the proof of concept:** the identity is the certificate's serial number, no longer its common name
-([T3](#tls-and-identity)).
+**Done since the proof of concept:**
+
+- The identity is the certificate's serial number, no longer its common name ([T3](#tls-and-identity)).
+- Every device is limited until the back end releases it ([A2 to A5](#what-a-device-may-do)).
 
 ## How to read the tables
 
@@ -68,10 +67,10 @@ report, answered a command, and backed off as it should when it was blocked and 
 | | The client needs | Need | Today | Test |
 |---|---|---|---|---|
 | A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested | C |
-| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...` and `fw/get` below `d2c/{serial}/` | Must | **Missing** | U, C, A |
-| A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message is refused, and its sender told why | Must | **Missing** | U, C, A |
+| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...` and `fw/get` below `d2c/{serial}/`. Anything else is acknowledged, dropped and counted, not refused ([why](#decided)) | Must | Real client for the first two. The rest: tested | U, C, A |
+| A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message isn't sent, and its sender is told `held` | Must | Real client: the registration's answer, and `held`. The rest: tested | U, C, A |
 | A4 | It may subscribe to everything below `c2d/{serial}/` in both states, so its release needs no new subscription | Must | Real client | C |
-| A5 | Release and hold apply at once to a connected device, on whichever node, without ending the connection | Must | **Missing** | C, A |
+| A5 | Release and hold apply to a connected device, on whichever node, without ending the connection. A release counts from the moment the back end has its answer, a hold within about 2 seconds | Must | Real client on one node. On another node: tested | C, A |
 | A6 | Released, it may use everything below its own `d2c/{serial}/` and `c2d/{serial}/`, and nothing else: refused with 0x87 | Must | Tested | C |
 | A7 | Shut out: refused at CONNACK (0x87). If connected, ended with 0x98, which the client doesn't take as a refusal (CONN-9) | Must | Real client. Ending the connection takes up to about 2 seconds | C, A |
 | A8 | Many devices held, released or shut out in batches, so that they don't all come back in the same second | Should | One at a time | C, A |
@@ -106,8 +105,8 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 |---|---|---|---|---|
 | B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. The back end reads the database itself; no interface is defined | C, A |
 | B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | In the proof of concept's command service, tested. Not a part of the gateway | C, A |
-| B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | Real client: `sent`. The others: tested | C |
-| B4 | To hold, release, shut out and let in a device | Must | Only shut out and let in | C |
+| B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
+| B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}` | Must | Real client, but not letting it in again. That: tested | C |
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each | Must | **Missing:** no authentication | C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Totals only, for each node | C |
@@ -137,15 +136,20 @@ One run with the real client, on two gateway nodes, with certificates whose comm
 Every "must" above has its own test besides. The versions are pinned: every change is tested with client 0.6.0, and once a week with its
 latest code. A new client release moves the pin together with this page.
 
+## Decided
+
+- **An old message from a held device** (26 December 2026) is acknowledged, dropped and counted (`up_held`). A QoS 1 message under way when a
+  connection breaks is sent again *before* the new registration, when the device may already be held. Refusing it (0x87) could make the
+  client wait 10 minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
+  cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
+- **A hold may take about 2 seconds** (26 December 2026), as shutting out does. Each node asks the database that often. A release can't
+  wait: the back end then answers `stored`, and the device sends at once. So a node asks the database before it drops or holds back anything.
+
 ## Questions to decide
 
-1. **An old message from a held device.** A QoS 1 message under way when a connection breaks is sent again *before* the new registration. If the
-   device is held by then, the limit refuses it (0x87), and the client may wait 10 minutes at its next disconnection.
-   The cloud guide says both "accept it" and "limited devices may publish nothing else".
-   **Suggestion:** acknowledge it, don't pass it on, and count it. Then ask the client project to make the guide clear.
-2. **How the back end gets messages** (B1, B2): reading the database, as now, or an interface of the gateway.
+1. **How the back end gets messages** (B1, B2): reading the database, as now, or an interface of the gateway.
    **Suggestion:** a documented table at first. It is simple and proven, but ties the back end to PostgreSQL.
-3. **MQTT 3.1.1** (M2): it can't say why something is refused, which complicates every rule here.
+2. **MQTT 3.1.1** (M2): it can't say why something is refused, which complicates every rule here.
    **Suggestion:** keep the code, but leave it out of the first milestone.
-4. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
+3. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
    **Suggestion:** leave it out.

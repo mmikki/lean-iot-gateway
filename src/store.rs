@@ -23,6 +23,12 @@ type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 pub struct Store(Pool);
 
+pub struct Registered {
+    pub replaced: Vec<(String, Uuid)>, // the (URL, epoch) of every connection this replaces
+    pub blocked: HashSet<String>,
+    pub released: HashSet<String>,
+}
+
 /// In a transaction, and with a time limit.
 macro_rules! transaction {
     ($self:ident, |$t:ident| $body:expr) => {
@@ -104,7 +110,7 @@ impl Store {
         })
     }
 
-    pub async fn add_messages(&self, batch: &[Message]) -> Result<()> {
+    pub async fn add_messages(&self, batch: &[&Message]) -> Result<()> {
         once!(self, |c| {
             let sink = c.copy_in("COPY message (client_id, topic, payload, received_at) FROM STDIN BINARY").await?;
             let mut rows = pin!(BinaryCopyInWriter::new(sink, &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::TIMESTAMPTZ]));
@@ -121,13 +127,14 @@ impl Store {
         Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
     }
 
-    /// Makes the node the owner of these clients. Returns the (URL, epoch) of
-    /// every connection this replaces, and the clients that are blocked.
-    pub async fn register(&self, node: Uuid, new: &BTreeMap<String, Uuid>) -> Result<(Vec<(String, Uuid)>, HashSet<String>)> {
+    /// Makes the node the owner of these clients.
+    pub async fn register(&self, node: Uuid, new: &BTreeMap<String, Uuid>) -> Result<Registered> {
         let all: Vec<&str> = new.keys().map(String::as_str).collect(); // sorted: one lock order for all nodes
         transaction!(self, |t| {
             let rows = query(&t, "SELECT client_id FROM blocked WHERE client_id = ANY($1)", &[&all]).await?;
             let blocked: HashSet<String> = rows.iter().map(|r| r.get(0)).collect();
+            let rows = query(&t, "SELECT client_id FROM released WHERE client_id = ANY($1)", &[&all]).await?;
+            let released = rows.iter().map(|r| r.get(0)).collect();
             let (ids, epochs): (Vec<&str>, Vec<Uuid>) =
                 new.iter().filter(|(i, _)| !blocked.contains(*i)).map(|(i, e)| (i.as_str(), *e)).unzip();
             let old = query(
@@ -142,7 +149,7 @@ impl Store {
                 &[&node, &ids, &epochs],
             )
             .await?;
-            (old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked)
+            Registered { replaced: old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked, released }
         })
     }
 
@@ -186,6 +193,26 @@ impl Store {
     pub async fn block(&self, client: &str, block: bool) -> Result<u64> {
         let insert = "INSERT INTO blocked (client_id) VALUES ($1) ON CONFLICT DO NOTHING";
         self.execute(if block { insert } else { "DELETE FROM blocked WHERE client_id = $1" }, &[&client]).await
+    }
+
+    pub async fn release(&self, client: &str, release: bool) -> Result<u64> {
+        let insert = "INSERT INTO released (client_id) VALUES ($1) ON CONFLICT DO NOTHING";
+        self.execute(if release { insert } else { "DELETE FROM released WHERE client_id = $1" }, &[&client]).await
+    }
+
+    /// Those of these clients that are released.
+    pub async fn released(&self, clients: &[&str]) -> Result<HashSet<String>> {
+        let sql = "SELECT client_id FROM released WHERE client_id = ANY($1)";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&clients]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Every connection of this node, and whether its device is released.
+    pub async fn released_on(&self, node: Uuid) -> Result<Vec<(Uuid, bool)>> {
+        let sql =
+            "SELECT epoch, released.client_id IS NOT NULL FROM session LEFT JOIN released USING (client_id) WHERE node_id = $1";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&node]).await?)?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 
     pub async fn blocked_on(&self, node: Uuid) -> Result<Vec<String>> {

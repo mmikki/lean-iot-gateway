@@ -53,8 +53,9 @@ def test_a_batch_reaches_devices_on_both_nodes(nodes, name):
     assert b.read()[2].endswith(b"3")
 
 
-def test_every_character_is_stored_as_it_was(nodes, stored, name):
+def test_every_character_is_stored_as_it_was(nodes, stored, db, name):
     odd = name + "\\\t\n\r\\N\\.é"                 # what COPY gives a meaning
+    db.execute("INSERT INTO released (client_id) VALUES (%s)", (odd,))
     d, payload = Raw(nodes[0].mqtt, odd), bytes(range(256))
     d.publish(f"d2c/{odd}/\\x\t\\.\r\n€", payload)
     d.publish(f"d2c/{odd}/", b"")

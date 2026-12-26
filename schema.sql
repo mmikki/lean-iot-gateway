@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS session (
 );
 CREATE INDEX IF NOT EXISTS session_node ON session (node_id);
 
+-- Devices that may use all their topics. The others may only register, and take
+-- configuration, maintenance and firmware (src/limits.rs).
+CREATE TABLE IF NOT EXISTS released (
+    client_id text PRIMARY KEY,
+    at        timestamptz NOT NULL DEFAULT now()
+);
+
 -- Devices shut out. Their certificates stay valid, so they can be let in again.
 CREATE TABLE IF NOT EXISTS blocked (
     client_id text PRIMARY KEY,

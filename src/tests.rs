@@ -1,7 +1,7 @@
 //! The parsers and small rules alone. Everything else is tested from outside, in tests/.
 
 use crate::codec::{Error::Malformed, *};
-use crate::{proxy_header, tls};
+use crate::{limits, proxy_header, tls};
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -41,6 +41,33 @@ fn packets() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a device may do before its release. The cloud guide's list, and what is nearly on it.
+#[test]
+fn a_limited_device() {
+    for (topic, send, receive) in [
+        ("register", true, false),
+        ("register/ack", false, true),
+        ("register/", false, false),
+        ("cfg/state", true, true),
+        ("cfg", false, false),
+        ("cfgs/x", false, false),
+        ("config/x", false, false),
+        ("maint", false, true),
+        ("maint/x", false, false),
+        ("fw/get", true, true),
+        ("fw/x", false, true),
+        ("fw/get/x", false, true),
+        ("fw", false, false),
+        ("telemetry", false, false),
+        ("cmd", false, false),
+        ("x/cfg/state", false, false),
+        ("Register", false, false),
+        ("", false, false),
+    ] {
+        assert_eq!((limits::may_send(topic), limits::may_receive(topic)), (send, receive), "{topic}");
+    }
 }
 
 /// One serial number, of the characters that the client allows.
