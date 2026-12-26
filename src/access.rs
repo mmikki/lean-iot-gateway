@@ -4,7 +4,7 @@
 //!     NAME  SHA-256 OF THE TOKEN  RIGHT,RIGHT...
 //! A caller may have two, so that one can be changed while the other works.
 
-use crate::store::Result;
+use crate::store::{Result, why};
 use aws_lc_rs::digest::{SHA256, digest};
 use hyper::header::HeaderValue;
 use std::collections::HashMap;
@@ -124,7 +124,7 @@ impl Access {
     pub fn reload(&self) {
         match read(&self.tokens, &self.own) {
             Ok(new) => *self.current.write().unwrap() = new,
-            Err(e) => eprintln!("keeping the old tokens: {e}"),
+            Err(e) => eprintln!("keeping the old tokens: {}", why(&*e)),
         }
     }
 

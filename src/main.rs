@@ -23,7 +23,7 @@ async fn main() -> std::process::ExitCode {
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("lean-iot-gateway: {e}");
+            eprintln!("lean-iot-gateway: {}", store::why(&*e));
             std::process::ExitCode::FAILURE
         }
     }

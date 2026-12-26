@@ -21,6 +21,20 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
+/// The error with what caused it. Many errors only say what failed: "error performing TLS handshake".
+pub fn why(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut cause = e.source();
+    while let Some(e) = cause {
+        let more = e.to_string();
+        if !text.contains(&more) {
+            text = format!("{text}: {more}"); // some repeat their cause already
+        }
+        cause = e.source();
+    }
+    text
+}
+
 type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 pub struct Store(Pool);
@@ -85,7 +99,9 @@ impl Store {
             })
             .map(|word| if word == "sslmode=verify-full" { "sslmode=require" } else { word })
             .collect();
-        let mut config: tokio_postgres::Config = known.join(" ").parse()?;
+        // Not the driver's reason: it quotes what it didn't understand, which may be a part of the password.
+        let wrong = "DB isn't a valid connection string. A value with a space needs quotes: password='...'";
+        let mut config: tokio_postgres::Config = known.join(" ").parse().map_err(|_| wrong)?;
         if ca.is_none() && known.contains(&"sslmode=require") {
             return Err("encrypting without checking the server is no protection: give sslrootcert".into());
         }
@@ -123,7 +139,7 @@ impl Store {
                     return Err("this database user owns the tables: use one with only the role lean_gateway (schema.sql)".into());
                 }
                 Ok(_) => return Ok(store),
-                Err(e) if attempt < 60 => eprintln!("database: {e}; trying again. Has create-tables been run?"),
+                Err(e) if attempt < 60 => eprintln!("database: {}; trying again. Has create-tables been run?", why(&*e)),
                 Err(e) => return Err(e),
             }
             sleep(Duration::from_secs(1)).await;
@@ -285,7 +301,7 @@ macro_rules! until_done {
         loop {
             match $call.await {
                 Ok(x) => break x,
-                Err(e) => eprintln!("{}: {e}; trying again", $what),
+                Err(e) => eprintln!("{}: {}; trying again", $what, $crate::store::why(&*e)),
             }
             sleep(Duration::from_millis(500)).await;
         }

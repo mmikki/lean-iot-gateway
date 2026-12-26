@@ -5,7 +5,7 @@ use crate::access::Access;
 use crate::codec::Publish;
 use crate::device::Device;
 use crate::limits;
-use crate::store::{Registered, Result, Store, until_done};
+use crate::store::{Registered, Result, Store, until_done, why};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
@@ -163,7 +163,7 @@ impl Node {
             sleep(Duration::from_millis(50)).await;
         }
         if let Err(e) = self.store.leave(self.id).await {
-            eprintln!("leaving: {e}");
+            eprintln!("leaving: {}", why(&*e));
         }
     }
 
@@ -342,7 +342,7 @@ impl Node {
                 Ok(()) => beats += 1,
                 Err(e) => {
                     beats = 0;
-                    eprintln!("heartbeat: {e}");
+                    eprintln!("heartbeat: {}", why(&*e));
                 }
             }
             sleep(Duration::from_secs(2)).await;
@@ -455,7 +455,7 @@ impl Node {
         };
         match timeout(PEER_TIMEOUT, answer).await {
             Ok(Ok(x)) => return Some(x),
-            Ok(Err(e)) => eprintln!("{what} at {url}: {e}"),
+            Ok(Err(e)) => eprintln!("{what} at {url}: {}", why(&*e)),
             Err(_) => {
                 eprintln!("{what} at {url}: no answer");
                 self.state().silent.insert(url.into(), Instant::now() + PEER_AVOID);

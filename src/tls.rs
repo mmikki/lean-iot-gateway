@@ -1,7 +1,7 @@
 //! Mutual TLS: who may connect, the server's certificate, which can be replaced
 //! while devices stay connected, and the limit on new handshakes.
 
-use crate::store::Result;
+use crate::store::{Result, why};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use rustls::client::danger::HandshakeSignatureValid;
@@ -39,7 +39,7 @@ impl Certificate {
     pub fn reload(&self) {
         match read(&self.files.0, &self.files.1) {
             Ok(new) => *self.current.write().unwrap() = new,
-            Err(e) => eprintln!("keeping the old certificate: {e}"),
+            Err(e) => eprintln!("keeping the old certificate: {}", why(&*e)),
         }
     }
 }

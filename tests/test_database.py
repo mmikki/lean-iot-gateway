@@ -56,22 +56,30 @@ def dsn(home, user="postgres"):
 
 
 @pytest.mark.parametrize("insecure", ["", "yes"])       # tests may do without encryption, but no setting accepts a wrong certificate
-@pytest.mark.parametrize("shown", [     # each wrong one differs from `good` in one way only
-    "good",
-    "stranger",
-    "other-name",
-    "address-only",         # `host` counts, not where it connects to
-    "no-name",              # a common name isn't enough
-    "expired",
+@pytest.mark.parametrize("shown, why", [        # each wrong one differs from `good` in one way only
+    ("good", None),
+    ("stranger", "UnknownIssuer"),
+    ("other-name", "not valid for name"),
+    ("address-only", "not valid for name"),     # `host` counts, not where it connects to
+    ("no-name", "not valid for name"),          # a common name isn't enough
+    ("expired", "expired"),
 ])
-def test_the_databases_certificate(show, home, shown, insecure):
+def test_the_databases_certificate(show, home, shown, why, insecure):
     show(shown)
     r = subprocess.run(["lean-iot-gateway", "create-tables"], env={**os.environ, "DB": dsn(home), "INSECURE": insecure},
                        capture_output=True, text=True, timeout=10)
-    if shown == "good":
+    if why is None:
         assert r.returncode == 0, r.stderr
     else:
-        assert r.returncode != 0 and "TLS handshake" in r.stderr, r.stderr
+        assert r.returncode != 0 and why in r.stderr, r.stderr
+        assert r.stderr.count(why) == 1 and r.stderr.count("\n") == 1, r.stderr       # said once, on one line
+
+
+@pytest.mark.parametrize("bad", ["password=se cret=1", "password='secret", "password=secret port=x", "password=secret secret"])
+def test_no_password_in_an_error(bad):
+    r = subprocess.run(["lean-iot-gateway", "create-tables"], env={**os.environ, "DB": f"host=127.0.0.1 user=x {bad}"},
+                       capture_output=True, text=True, timeout=10)
+    assert r.returncode != 0 and "cret" not in r.stderr, r.stderr
 
 
 def test_a_false_database_later(show, home, db):
