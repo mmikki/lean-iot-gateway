@@ -200,7 +200,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S7** | Who is let in again is limited first, and released separately | Built and tested |
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
 | **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
-| **S10** | The database's certificate is checked | A database on another computer without encryption, or one that turns it off, is refused: built and tested. The check of the certificate itself: tried by hand in the proof of concept's lab |
+| **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
 | **S11** | Limits for each device: messages a second, bytes a day | **Missing** |
 | **S12** | Old messages are deleted | **Missing** |
 | **S13** | Behind a load balancer that ends the TLS, the identity is still the serial number | **Wrong:** it is the common name. Suggested: remove this way of running it |

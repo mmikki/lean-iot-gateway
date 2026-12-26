@@ -10,7 +10,7 @@ from cryptography.x509.name import _ASN1Type
 from cryptography.x509.oid import NameOID
 
 
-def certificate(home, file, issuer=None, serials=(), together=False, address=None):
+def certificate(home, file, issuer=None, serials=(), together=False, address=None, dns=None, expired=False):
     """Writes home/file.pem and .key, and returns what can sign others. Without an issuer it is a CA.
     The common name is never the serial number, so that no test takes one for the other."""
     now = dt.datetime.now(dt.UTC)
@@ -20,14 +20,15 @@ def certificate(home, file, issuer=None, serials=(), together=False, address=Non
     subject = x509.Name([x509.RelativeDistinguishedName([x509.NameAttribute(NameOID.COMMON_NAME, f"name of {file}"[:64])]), *names])
     signer, parent = issuer or (key, subject)
     builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(parent).public_key(key.public_key())
-               .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(hours=1))
-               .not_valid_after(now + dt.timedelta(days=1))
+               .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=2))
+               .not_valid_after(now + dt.timedelta(days=-1 if expired else 1))
                .add_extension(x509.BasicConstraints(issuer is None, None), True)
                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False)
                .add_extension(x509.KeyUsage(issuer is not None, False, False, False, False, issuer is None, False, False, False), True))
-    if address:
-        builder = builder.add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]), False)
+    others = ([x509.IPAddress(ipaddress.ip_address(address))] if address else []) + ([x509.DNSName(dns)] if dns else [])
+    if others:
+        builder = builder.add_extension(x509.SubjectAlternativeName(others), False)
     cert = builder.sign(signer, hashes.SHA256())
     (home / f"{file}.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     (home / f"{file}.key").write_bytes(key.private_bytes(
