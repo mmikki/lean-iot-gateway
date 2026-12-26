@@ -148,6 +148,8 @@ async fn main() -> Result<(), store::Error> {
     let proxies = env("PROXY_FROM", "").split(',').filter(|p| !p.is_empty()).map(str::parse).collect::<Result<_, _>>()?;
     let store = store::Store::open(&env("DB", "")).await?;
     let max_qos = env("MAX_QOS", "0").parse::<u8>()?.min(1);
+    // BUFFER_MB: for messages that wait for the database. The largest message needs a part of one.
+    let buffer = (env("BUFFER_MB", "64").parse::<usize>()?.clamp(1, 4095)) << 20;
     // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files; without them there is no TLS. HANDSHAKES: new ones a second.
     let certificate = match env("TLS_CERT", "") {
         none if none.is_empty() => None,
@@ -156,7 +158,8 @@ async fn main() -> Result<(), store::Error> {
     let acceptor = certificate.clone().map(|c| tls::acceptor(c, &env("TLS_CLIENT_CA", ""))).transpose()?;
     let rate = env("HANDSHAKES", "0").parse()?;
     let mut pace = tls::Pace::new(rate);
-    let node = Arc::new(Node::new(store, env("NODE_URL", &format!("http://127.0.0.1:{port}")), max_qos, proxies, acceptor)?);
+    let node =
+        Arc::new(Node::new(store, env("NODE_URL", &format!("http://127.0.0.1:{port}")), max_qos, buffer, proxies, acceptor)?);
     let web = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tokio::spawn(axum::serve(web, api(node.clone())).into_future());
     node.start().await?;

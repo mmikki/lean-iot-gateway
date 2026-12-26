@@ -44,8 +44,8 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {
-    pod=lean-iot-gateway-real-client; podman volume rm -f $pod; podman volume create $pod
+real-client() {   # real-client SCENARIO, of tests/real_client.py
+    pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
     podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' || return 1
@@ -54,8 +54,8 @@ real-client() {
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
     podman run -d --pod "$pod" --name "$pod-device" --user 0 -v "$pod:/out" $device \
         sh -c 'ln -s /out/devices /devices; exec python3 /usr/local/lib/demo/run_devices.py'
-    in_pod --rm $image:tests python tests/real_client.py; local result=$?
-    echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 32 | cut -c 1-300
+    in_pod --rm $image:tests python tests/real_client.py "$1"; local result=$?
+    echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 60 | cut -c 1-300
     return $result
 }
 
@@ -66,7 +66,7 @@ build() {
 
 running=(); failed=0
 start() {         # start PART [ARGUMENT], in the background
-    local name=${2:-$1}
+    local name=$1; [ "$1" != component ] || name=$2; [ "$1" != real-client ] || name=$1-$2
     ( start=$SECONDS; if ( "$@" ) >"$log/$name.log" 2>&1; then echo "ok      $name ($((SECONDS - start)) s)"; else echo "FAILED  $name ($((SECONDS - start)) s): $log/$name.log"; exit 1; fi ) &
     running+=($!)
 }
@@ -82,7 +82,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) finish; start real-client; finish ;;
+    real-client) finish; start real-client limits; start real-client outage; finish ;;
     esac
 done
 finish

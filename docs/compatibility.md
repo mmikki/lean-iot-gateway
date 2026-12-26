@@ -14,17 +14,14 @@ disagree with this page, they are right.
 **The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
 report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
 
-**Two things must change before it is compatible:**
-
-1. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
-   with "quota exceeded" (0x97). The client takes that as final: it drops the message, and if the connection ends within a
-   minute, waits about 10 minutes.
-2. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
+**One big thing must change before it is compatible:** the HTTP interface has no authentication
+([B5](#the-back-ends-interface)). Whoever reaches it can release any device. The tables below have the smaller gaps.
 
 **Done since the proof of concept:**
 
 - The identity is the certificate's serial number, no longer its common name ([T3](#tls-and-identity)).
 - Every device is limited until the back end releases it ([A2 to A5](#what-a-device-may-do)).
+- An overloaded gateway makes devices wait. It no longer refuses their messages, which lost them ([M8](#mqtt)).
 
 ## How to read the tables
 
@@ -84,10 +81,10 @@ report, answered a command, and backed off as it should when it was blocked and 
 | M2 | MQTT 3.1.1, which the client has as a build option (MQTT-2) | Should | Tested with paho. That build of the client: never tried | C, A |
 | M3 | CONNACK announces what is missing: no retained messages, no shared subscriptions, session expiry 0, the largest packet | Must | Tested | C |
 | M4 | **QoS 1 up:** PUBACK only once the message is stored | Must | Real client | C, A |
-| M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6). With a clean session, it reports them as lost | Must | A first connection: real client. Messages under way: never tried | C, A |
+| M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6). With a clean session, it reports them as lost | Must | Real client: three messages under way are sent again. A clean session: never tried | C, A |
 | M6 | QoS 1 subscriptions are granted QoS 0. The client accepts that | Must | Real client | C, A |
 | M7 | The keep-alive the client asks for, at most 20 minutes. Silence for 1.5 times that ends the connection (0x8D) | Must | Tested | C |
-| M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | **Wrong:** 0x97 | U, C, A |
+| M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | It stops reading while its buffer is full ([how](#decided)): tested. Real client: the database takes nothing for a minute, and nothing is lost. A full buffer: never tried with it | U, C, A |
 | M9 | A shutdown or a lost node says 0x8B where it can, so devices return at their normal pace | Must | Tested | C, A |
 | M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
 | M11 | Nothing larger than the device's Maximum Packet Size (1,024 bytes by default) is sent. The sender is told `too_large` | Must | Tested | U, C |
@@ -144,6 +141,11 @@ latest code. A new client release moves the pin together with this page.
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
 - **A hold may take about 2 seconds** (26 December 2026), as shutting out does. Each node asks the database that often. A release can't
   wait: the back end then answers `stored`, and the device sends at once. So a node asks the database before it drops or holds back anything.
+
+- **When overloaded, the gateway stops reading** (26 December 2026). Messages wait for the database in a buffer, `BUFFER_MB`, 64 MB for each
+  node. When it is full, a node doesn't read from a device that has sent another message until there is room. The way down stays open. If it
+  lasts, the device gets no answer to its keep-alive or its messages, connects again and sends them again. Disconnecting them (0x89) would
+  bring thousands back at the worst moment. Besides the buffer, each waiting connection holds at most about one message, 128 KB.
 
 ## Questions to decide
 

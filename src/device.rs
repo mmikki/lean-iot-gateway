@@ -1,12 +1,12 @@
 //! One device's connection, from TLS to its end.
 
 use crate::codec::{self as m, Error};
-use crate::node::{Message, Node};
+use crate::node::Node;
 use crate::{proxy_header, tls};
 use bytes::BytesMut;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -235,13 +235,13 @@ impl Device {
             if self.state.lock().unwrap().closed {
                 return Err(End::Over); // what comes after we closed it doesn't count
             }
-            self.packet(node, i, first, body)?;
+            self.packet(node, i, first, body).await?;
         }
     }
 
-    fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: bytes::Bytes) -> Result<(), End> {
+    async fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: bytes::Bytes) -> Result<(), End> {
         match first >> 4 {
-            m::PUBLISH => return self.publish(node, i, m::read_publish(first & 15, body, i.version)?),
+            m::PUBLISH => return self.publish(node, i, m::read_publish(first & 15, body, i.version)?).await,
             m::PINGREQ => self.write(&[m::PINGRESP << 4, 0]),
             m::SUBSCRIBE => {
                 // A formality: libraries need the answer. The cloud addresses devices,
@@ -261,25 +261,20 @@ impl Device {
         Ok(())
     }
 
-    fn publish(self: &Arc<Self>, node: &Node, i: &Identity, p: m::Publish) -> Result<(), End> {
+    async fn publish(self: &Arc<Self>, node: &Node, i: &Identity, p: m::Publish) -> Result<(), End> {
         if p.qos > node.max_qos {
             return Err(End::Because(0x9B)); // MQTT 3.1.1 can't be told why
         }
         if p.retain && i.version == m::V5 {
             return Err(End::Because(0x9A));
         }
-        let (qos, id) = (p.qos, p.packet_id);
-        let refused = if !p.topic.starts_with(&i.up) || p.topic.contains(['+', '#']) {
-            node.count("up_refused", 1);
-            0x87
-        } else if !node.store_message(Message { device: self.clone(), publish: p, at: SystemTime::now() }) {
-            node.count("up_dropped", 1);
-            0x97
-        } else {
+        if p.topic.starts_with(&i.up) && !p.topic.contains(['+', '#']) {
+            node.store_message(self, p).await;
             return Ok(());
-        };
-        if qos > 0 {
-            self.puback(id, refused);
+        }
+        node.count("up_refused", 1);
+        if p.qos > 0 {
+            self.puback(p.packet_id, 0x87);
         }
         Ok(())
     }

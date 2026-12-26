@@ -18,13 +18,14 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
-const MAX_WAITING: usize = 100_000; // messages waiting for the database; more are dropped
-const BATCH: usize = 5_000;
+const BATCH: usize = 5_000; // messages stored at once
+const BATCH_BYTES: usize = 8 << 20; // so that a slow database gets them done before its time limit
+const OVERHEAD: usize = 256; // what a message takes besides its topic and payload
 const PEER_TIMEOUT: Duration = Duration::from_secs(1); // a node this slow is as good as gone, and everyone waits for it
 const PEER_AVOID: Duration = Duration::from_secs(6);
 
@@ -32,6 +33,7 @@ pub struct Message {
     pub device: Arc<Device>,
     pub publish: Publish,
     pub at: SystemTime,
+    room: OwnedSemaphorePermit, // in the buffer, free again when the message is stored
 }
 
 impl Message {
@@ -72,6 +74,8 @@ pub struct Node {
     pub tls: Option<TlsAcceptor>,
     http: Client<HttpConnector, Full<Bytes>>,
     state: Mutex<State>,
+    buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
+    buffer_size: usize,
     wake_store: Notify,
     wake_directory: Notify,
 }
@@ -81,12 +85,21 @@ fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
 }
 
 impl Node {
-    pub fn new(store: Store, url: String, max_qos: u8, proxies: HashSet<IpAddr>, tls: Option<TlsAcceptor>) -> Result<Node> {
+    pub fn new(
+        store: Store,
+        url: String,
+        max_qos: u8,
+        buffer_size: usize,
+        proxies: HashSet<IpAddr>,
+        tls: Option<TlsAcceptor>,
+    ) -> Result<Node> {
         let mut tcp = HttpConnector::new();
         tcp.set_nodelay(true);
         let http = Client::builder(TokioExecutor::new()).build(tcp);
         let (state, wake_store, wake_directory) = Default::default();
-        Ok(Node { id: Uuid::new_v4(), store, url, max_qos, proxies, tls, http, state, wake_store, wake_directory })
+        let buffer = Arc::new(Semaphore::new(buffer_size));
+        let id = Uuid::new_v4();
+        Ok(Node { id, store, url, max_qos, proxies, tls, http, state, buffer, buffer_size, wake_store, wake_directory })
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
@@ -144,14 +157,21 @@ impl Node {
 
     // From the devices
 
-    pub fn store_message(&self, m: Message) -> bool {
-        let mut s = self.state();
-        if s.waiting.len() + s.storing >= MAX_WAITING {
-            return false;
-        }
-        s.waiting.push_back(m);
+    /// Waits while the buffer is full. The device's connection isn't read meanwhile, so the device has to wait too:
+    /// a refusal would make it drop the message.
+    pub async fn store_message(&self, device: &Arc<Device>, mut publish: Publish) {
+        let at = SystemTime::now();
+        publish.payload = Bytes::copy_from_slice(&publish.payload); // or it keeps the whole block that it was read into
+        let size = publish.topic.len() + publish.payload.len() + OVERHEAD;
+        let room = match self.buffer.clone().try_acquire_many_owned(size as u32) {
+            Ok(room) => room,
+            Err(_) => {
+                self.count("up_waited", 1);
+                self.buffer.clone().acquire_many_owned(size as u32).await.expect("never closed")
+            }
+        };
+        self.state().waiting.push_back(Message { device: device.clone(), publish, at, room });
         self.wake_store.notify_one();
-        true
     }
 
     /// One batch at a time: the slower the database, the larger the batches.
@@ -159,7 +179,12 @@ impl Node {
         loop {
             let batch: Vec<Message> = {
                 let mut s = self.state();
-                let n = s.waiting.len().min(BATCH);
+                let mut bytes = 0;
+                let fits = |m: &&Message| {
+                    bytes += m.room.num_permits();
+                    bytes <= BATCH_BYTES
+                };
+                let n = s.waiting.iter().take(BATCH).take_while(fits).count();
                 s.storing = n;
                 s.waiting.drain(..n).collect()
             };
@@ -431,6 +456,7 @@ impl Node {
         let s = self.state();
         let mut stats = json!({
             "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
+            "waiting_bytes": self.buffer_size - self.buffer.available_permits(),
             "rss": number(statm.split_whitespace().nth(1)) * 4096, "cpu_s": cpu as f64 / 100.0,
         });
         for (k, v) in &s.counts {
