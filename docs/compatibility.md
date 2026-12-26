@@ -100,8 +100,8 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 
 | | The back end needs | Need | Today | Test |
 |---|---|---|---|---|
-| B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. The back end reads the database itself; no interface is defined | C, A |
-| B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | In the proof of concept's command service, tested. Not a part of the gateway | C, A |
+| B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. [The interface](messages.md) is a view in the database: tested | C, A |
+| B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | Tested: soon, in order, after a restart, among 200,000 messages, and a service that was away too long learns it | C, A |
 | B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
 | B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}`. Let in again, it is limited until it is released | Must | Real client, but not letting it in again. That: tested | C |
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: ten rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
@@ -139,6 +139,8 @@ latest code. A new client release moves the pin together with this page.
   connection breaks is sent again *before* the new registration, when the device may already be held. Refusing it (0x87) could make the
   client wait 10 minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
+- **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
+  before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
 - **A hold may take about 2 seconds** (26 December 2026), as shutting out does. Each node asks the database that often. A release can't
   wait: the back end then answers `stored`, and the device sends at once. So a node asks the database before it drops or holds back anything.
 
@@ -149,9 +151,7 @@ latest code. A new client release moves the pin together with this page.
 
 ## Questions to decide
 
-1. **How the back end gets messages** (B1, B2): reading the database, as now, or an interface of the gateway.
-   **Suggestion:** a documented table at first. It is simple and proven, but ties the back end to PostgreSQL.
-2. **MQTT 3.1.1** (M2): it can't say why something is refused, which complicates every rule here.
+1. **MQTT 3.1.1** (M2): it can't say why something is refused, which complicates every rule here.
    **Suggestion:** keep the code, but leave it out of the first milestone.
-3. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
+2. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
    **Suggestion:** leave it out.

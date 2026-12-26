@@ -32,7 +32,8 @@ device ──────────────────────>  gate
 ## Security
 
 [docs/security.md](docs/security.md) says what is protected, from whom and why, for the whole system: devices, gateway, back end and
-people. It also says what is missing. [docs/running.md](docs/running.md) says how to set it up: database users, certificates and tokens.
+people. It also says what is missing. [docs/messages.md](docs/messages.md) says how services read what the devices sent, and
+[docs/running.md](docs/running.md) how to set it up: database users, certificates and tokens.
 
 ## Checking it
 
@@ -60,8 +61,7 @@ growing memory. That project stays as it is, for learning. This one continues wi
 1. **Skeleton:** the Rust gateway from the proof of concept, its checks on GitHub, a protected `main`.
 2. **Compatibility:** every "must" in [the contract](docs/compatibility.md) has a test that passes.
    Nothing new is added before that, but security: the back end's authentication is built.
-3. **For real use:** limits for each device, deletion of old messages,
-   measurements.
+3. **For real use:** limits for each device, measurements.
 
 ## Related projects
 

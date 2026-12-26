@@ -1,6 +1,7 @@
 """Who may use the HTTP interface, and for what: S4 to S9 in docs/security.md."""
 
 import base64
+import datetime as dt
 import hashlib
 import http.client
 import json
@@ -104,13 +105,16 @@ def test_each_decision_is_recorded(nodes, db, name):
 
 
 @pytest.mark.parametrize("user, allowed", [
-    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM released"}),
-    ("service1", {"SELECT 1 FROM message", "SELECT 1 FROM released"}),
+    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM released", "SELECT message_days()"}),
+    ("service1", {"SELECT 1 FROM inbox", "SELECT 1 FROM released", "SELECT 1 FROM retention"}),
     ("auditor1", {"SELECT 1 FROM decision"}),
 ])
 def test_what_a_database_user_may_not_do(nodes, user, allowed):
     with psycopg.connect(os.environ["NODE_DB"].replace("node1", user), autocommit=True) as c:
-        statements = ["SELECT 1 FROM message", "SELECT 1 FROM released", "SELECT 1 FROM decision", "UPDATE decision SET caller = 'x'",
+        today = f"message_{dt.datetime.now(dt.UTC):%Y%m%d}"
+        statements = ["SELECT 1 FROM inbox", "SELECT 1 FROM retention", "UPDATE retention SET days = 1", "SELECT message_days()",
+                      f"DROP TABLE {today}", f"DELETE FROM {today}", "TRUNCATE message", "SELECT 1 FROM message",
+                      "SELECT 1 FROM released", "SELECT 1 FROM decision", "UPDATE decision SET caller = 'x'",
                       "DELETE FROM decision", "DELETE FROM message", "UPDATE message SET topic = 'x'", "DROP TABLE message",
                       "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)"]
         if user != "node1":

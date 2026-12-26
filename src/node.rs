@@ -114,7 +114,24 @@ impl Node {
         tokio::spawn(self.clone().storing());
         tokio::spawn(self.clone().directory());
         tokio::spawn(self.clone().heartbeat());
+        tokio::spawn(self.clone().days());
         Ok(())
+    }
+
+    /// The parts are made a week ahead, so it may fail for days before a message can't be stored.
+    async fn days(self: Arc<Self>) {
+        loop {
+            let problem = match self.store.message_days().await {
+                Ok(0) => {
+                    sleep(Duration::from_secs(3600)).await;
+                    continue;
+                }
+                Ok(n) => format!("{n} old days not deleted: somebody reads them"),
+                Err(e) => why(&*e),
+            };
+            eprintln!("message days: {problem}; trying again");
+            sleep(Duration::from_secs(60)).await;
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

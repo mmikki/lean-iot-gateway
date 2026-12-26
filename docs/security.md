@@ -32,7 +32,7 @@ stands before the nodes. It passes the TLS through unopened, so it needs no trus
 | **3** Gateway ↔ gateway | HTTPS and a token for nodes only | A node asks another to send to a device. The other must know that a node asks |
 | **4** Gateway → database | TLS, checking the database's certificate, and the gateway's own database user | The database says who is released. Who can write there needs no token at all |
 | **5** Service → gateway | HTTPS and the service's own token, with only its rights | [The main question of this page](#why-tokens-and-where-not) |
-| **6** Service → database | Its own database user, which may only read the messages | A stolen token shouldn't open the database, nor the other way round |
+| **6** Service → database | Its own database user, which may only read: the messages, and who is released | A stolen token shouldn't open the database, nor the other way round |
 | **7** Person → service | Sign-on with a second factor, and roles | The gateway doesn't know people. [Who decides](#who-may-do-what) is settled before it |
 | **8** Administrator → nodes | The platform's own access control | This person can change anything, so there are few, and what they do is recorded |
 
@@ -202,7 +202,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
 | **S11** | Limits for each device: messages a second, bytes a day | **Missing** |
-| **S12** | Old messages are deleted | **Missing** |
+| **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | Behind a load balancer that ends the TLS, the identity is still the serial number | **Wrong:** it is the common name. Suggested: remove this way of running it |
 
 | **S14** | A limit on connections to the HTTPS port | **Missing.** Whoever reaches that network can use them up without a token. A slow handshake ends after 10 seconds, a slow request doesn't |

@@ -19,6 +19,15 @@ CREATE ROLE device_service LOGIN PASSWORD '...' IN ROLE lean_backend;  -- a serv
 CREATE ROLE audit LOGIN PASSWORD '...' IN ROLE lean_auditor;           -- reads who decided what, and nothing else
 ```
 
+**How long messages are kept:** 7 whole days, and today. To change it, as the tables' owner:
+
+```sql
+UPDATE retention SET days = 30;
+```
+
+The nodes delete older days by themselves, within an hour. They can't change the number. Count on about 0.6 GB for each million small messages
+(200 bytes), and as much again and more for the database's log and backups. [messages.md](messages.md) says how services read them.
+
 ## 2. The certificates
 
 | Files | For | Signed by |

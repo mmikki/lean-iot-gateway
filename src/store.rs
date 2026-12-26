@@ -147,6 +147,11 @@ impl Store {
         unreachable!()
     }
 
+    /// Makes the parts of the table `message` for the days ahead, and drops the old. Returns how many it couldn't.
+    pub async fn message_days(&self) -> Result<i32> {
+        Ok(once!(self, |c| c.query_one("SELECT message_days()", &[]).await?)?.get(0))
+    }
+
     async fn owns_the_tables(&self) -> Result<bool> {
         let sql = "SELECT pg_has_role(relowner, 'USAGE') FROM pg_class WHERE oid = 'decision'::regclass";
         Ok(once!(self, |c| c.query_one(sql, &[]).await?)?.get(0))
