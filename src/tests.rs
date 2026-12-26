@@ -1,7 +1,7 @@
-//! The parsers alone. Everything else is tested from outside, in tests/.
+//! The parsers and small rules alone. Everything else is tested from outside, in tests/.
 
 use crate::codec::{Error::Malformed, *};
-use crate::proxy_header;
+use crate::{proxy_header, tls};
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -41,6 +41,23 @@ fn packets() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// One serial number, of the characters that the client allows.
+#[test]
+fn identity() {
+    let longest = "AZaz09._:-".repeat(6) + "ABCD";
+    for good in ["1", "SN-1", &longest] {
+        assert_eq!(tls::the_one(&[good.as_bytes()]), Some(good));
+    }
+    assert_eq!(tls::the_one(&[]), None);
+    assert_eq!(tls::the_one(&[b"SN-1", b"SN-2"]), None);
+    assert_eq!(tls::the_one(&[b"SN-1", b""]), None); // an empty one counts too
+    assert_eq!(tls::the_one(&[(longest + "E").as_bytes()]), None);
+    for c in (0..=255).filter(|c: &u8| !c.is_ascii_alphanumeric() && !b"._:-".contains(c)) {
+        assert_eq!(tls::the_one(&[&[b'S', c, b'1']]), None, "{c}");
+    }
+    assert_eq!(tls::the_one(&[b""]), None);
 }
 
 /// Whatever a stranger sends: no panic, and what we write we can read.

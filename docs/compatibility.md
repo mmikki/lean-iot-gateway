@@ -1,8 +1,8 @@
 # What lean-c-iot-client needs from this gateway
 
 **A draft, of 26 December 2026,** for client **0.6.0**. It lists what the client needs from a server, what the
-proof of concept's Rust gateway (`mqtt-server-poc`, commit `cf1cd0a`) does today, and which test must prove it.
-The gateway in this repository began as that one, unchanged.
+gateway does today, and which test must prove it. The gateway began as the proof of concept's
+(`mqtt-server-poc`, commit `cf1cd0a`), unchanged.
 
 **Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-guide.md),
 [requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/requirements.md) (names such as CONN-9),
@@ -14,17 +14,18 @@ disagree with this page, they are right.
 **The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
 report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
 
-**Four things must change before it is compatible:**
+**Three things must change before it is compatible:**
 
-1. **The wrong name is read from the certificate** ([T3](#tls-and-identity)). The client's identity is the subject's
-   `serialNumber`. The gateway reads the common name. No test noticed, because the test certificates have the same text in both.
-2. **There are no limited devices** ([A2 to A5](#what-a-device-may-do)). The client's security model needs every device to be
+1. **There are no limited devices** ([A2 to A5](#what-a-device-may-do)). The client's security model needs every device to be
    limited to registration, configuration and maintenance until the cloud releases it. The gateway lets every device use
    all of its own topics.
-3. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
+2. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
    with "quota exceeded" (0x97). The client takes that as final: it drops the message, and if the connection ends within a
    minute, waits about 10 minutes.
-4. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
+3. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
+
+**Done since the proof of concept:** the identity is the certificate's serial number, no longer its common name
+([T3](#tls-and-identity)).
 
 ## How to read the tables
 
@@ -34,7 +35,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | **Should** | An optional part of the client needs it, or it makes operation much easier |
 | **No** | Left out on purpose. The reason is given |
 
-| Today | What is known about the proof of concept's Rust gateway |
+| Today | What is known about the gateway |
 |---|---|
 | **Real client** | Seen with the real client 0.6.0 on 26 December 2026 |
 | **Tested** | It has an automatic test, with another client |
@@ -53,7 +54,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 |---|---|---|---|---|
 | T1 | TLS 1.2 and 1.3, ECDHE with AES-GCM (TLS-2, 3, 6) | Must | Real client with 1.3. 1.2: in code | C, A |
 | T2 | A client certificate is required, and its chain checked against the manufacturers' CAs, several at once | Must | Tested with one CA. Several: in code | C |
-| T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | **Missing:** the common name is used | U, C, A |
+| T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | Real client, with a common name that differs. Refused with an alert (`access_denied`). **Not behind a load balancer that ends TLS:** its header carries only the common name | U, C, A |
 | T4 | Device certificates as IEEE 802.1AR allows (ID-5, 7): keys P-256, P-384 and RSA-2048, no expiry (`99991231235959Z`), a hardware module name in `subjectAltName`, no extended key usage | Must | P-256 only, in an ordinary certificate. The rest never tried | C |
 | T5 | Intermediate CA certificates sent by the device are used (ID-6) | Must | In code | C |
 | T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits 10 minutes and more, not seconds (CONN-10) | Must | Real client | C, A |
@@ -66,7 +67,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 
 | | The client needs | Need | Today | Test |
 |---|---|---|---|---|
-| A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested, but by the common name: T3 | C |
+| A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested | C |
 | A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...` and `fw/get` below `d2c/{serial}/` | Must | **Missing** | U, C, A |
 | A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message is refused, and its sender told why | Must | **Missing** | U, C, A |
 | A4 | It may subscribe to everything below `c2d/{serial}/` in both states, so its release needs no new subscription | Must | Real client | C |

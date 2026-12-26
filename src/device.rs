@@ -39,7 +39,7 @@ struct State {
 pub struct Device {
     pub epoch: Uuid,
     identity: OnceLock<Identity>,
-    certified: OnceLock<String>, // the certificate's name, if TLS ends here
+    certified: OnceLock<String>, // the certificate's serial number, if TLS ends here
     state: Mutex<State>,
     wake: Notify,    // something to write, or closed
     closing: Notify, // for a writer that is stuck
@@ -76,7 +76,7 @@ pub async fn serve(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
     if let Some(acceptor) = &node.tls {
         match timeout(CONNECT_TIMEOUT, acceptor.accept(socket).into_fallible()).await {
             Ok(Ok(stream)) => {
-                let name = stream.get_ref().1.peer_certificates().and_then(|c| tls::common_name(&c[0]));
+                let name = stream.get_ref().1.peer_certificates().and_then(|c| tls::serial_number(&c[0]));
                 if let Some(name) = name {
                     let _ = device.certified.set(name);
                     return talk(node.clone(), device, stream).await;

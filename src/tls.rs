@@ -2,15 +2,20 @@
 //! while devices stay connected, and the limit on new handshakes.
 
 use crate::store::Result;
+use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime, pem::PemObject};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig, SignatureScheme,
+};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
 use tokio_rustls::TlsAcceptor;
+use x509_parser::oid_registry::OID_X509_SERIALNUMBER;
 
 /// The server's certificate and key, read from files again on SIGHUP.
 #[derive(Debug)]
@@ -61,24 +66,82 @@ pub fn client(ca: &str) -> Result<ClientConfig> {
         .with_no_client_auth())
 }
 
-/// Lets in only devices with a certificate from `client_ca`.
+/// Besides the chain, checks that the certificate names one device. Here, and not after the handshake, so
+/// that the device gets an alert. It then waits for minutes, not seconds, before it tries again.
+#[derive(Debug)]
+struct DeviceVerifier(Arc<dyn ClientCertVerifier>);
+
+impl ClientCertVerifier for DeviceVerifier {
+    fn verify_client_cert(
+        &self,
+        cert: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> std::result::Result<ClientCertVerified, rustls::Error> {
+        let verified = self.0.verify_client_cert(cert, intermediates, now)?;
+        serial_number(cert).map(|_| verified).ok_or(CertificateError::ApplicationVerificationFailure.into()) // access_denied
+    }
+
+    // The rest is as it was.
+    fn offer_client_auth(&self) -> bool {
+        self.0.offer_client_auth()
+    }
+    fn client_auth_mandatory(&self) -> bool {
+        self.0.client_auth_mandatory()
+    }
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.0.root_hint_subjects()
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
+/// Lets in only devices with a certificate from `client_ca` that has one good serial number in its subject.
 pub fn acceptor(certificate: Arc<Certificate>, client_ca: &str) -> Result<TlsAcceptor> {
     let provider = Arc::new(default_provider());
     let check = WebPkiClientVerifier::builder_with_provider(Arc::new(roots(client_ca)?), provider.clone()).build()?;
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
-        .with_client_cert_verifier(check)
+        .with_client_cert_verifier(Arc::new(DeviceVerifier(check)))
         .with_cert_resolver(certificate);
     config.send_tls13_tickets = 0; // lean-c-iot-client doesn't resume sessions
     config.session_storage = Arc::new(NoServerSessionStorage {});
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// The device's name: the first common name. Must become the serialNumber: T3 in docs/compatibility.md.
-pub fn common_name(der: &[u8]) -> Option<String> {
+/// The device's identity: the serialNumber of the certificate's subject (T3 in docs/compatibility.md).
+/// It isn't the certificate's own serial number.
+pub fn serial_number(der: &[u8]) -> Option<String> {
     let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
-    let name = cert.subject().iter_common_name().next()?.as_str().ok()?;
-    (!name.is_empty()).then(|| name.to_string())
+    let names: Vec<&[u8]> = cert.subject().iter_by_oid(&OID_X509_SERIALNUMBER).map(|a| a.attr_value().data).collect();
+    the_one(&names).map(str::to_string)
+}
+
+/// None unless there is exactly one, and it can be a level of a topic. The client has the same rule.
+pub fn the_one<'a>(names: &[&'a [u8]]) -> Option<&'a str> {
+    let [name] = names else { return None };
+    let good = |c: &u8| c.is_ascii_alphanumeric() || b"._:-".contains(c);
+    if !(1..=64).contains(&name.len()) || !name.iter().all(good) {
+        return None;
+    }
+    std::str::from_utf8(name).ok()
 }
 
 /// New connections a second; the others wait in the backlog. 0: no limit.
