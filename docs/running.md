@@ -89,9 +89,8 @@ All are environment variables.
 | `HTTP_CERT`, `HTTP_KEY`, `HTTP_CA` | Doesn't start | See 2 |
 | `TOKENS`, `NODE_TOKEN` | Doesn't start | See 3 |
 | `NODE_URL` | `https://127.0.0.1:HTTP_PORT` | Where the other nodes find this one. Its name must be in `HTTP_CERT` |
-| `MQTT_PORT`, `HTTP_PORT` | 1883, 8080 | Use 8883 for devices. Only that one may be open to the internet |
+| `MQTT_PORT`, `HTTP_PORT` | 1883, 8080 | Use 8883 for devices. Only that one may be open to the internet. A load balancer before it must pass the TLS through unopened |
 | `MAX_QOS` | 0 | 1 for lean-c-iot-client: its messages are acknowledged once they are stored |
 | `BUFFER_MB` | 64 | For messages that wait for the database |
 | `HANDSHAKES` | No limit | New TLS connections a second |
-| `PROXY_FROM` | None | Don't use: [S13](security.md#what-is-built-and-what-isnt) |
 | `INSECURE` | — | `yes` lets it start without certificates and with the tables' owner. **For tests on one computer only** |

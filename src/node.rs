@@ -18,7 +18,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -73,7 +72,6 @@ pub struct Settings {
     pub url: String, // where the other nodes find this one
     pub max_qos: u8,
     pub buffer_size: usize,
-    pub proxies: HashSet<IpAddr>,
     pub tls: Option<TlsAcceptor>,
     pub peers: HttpsConnector<HttpConnector>,
     pub access: Access,
@@ -84,7 +82,6 @@ pub struct Node {
     pub store: Store,
     url: String,
     pub max_qos: u8,
-    pub proxies: HashSet<IpAddr>,
     pub tls: Option<TlsAcceptor>,
     pub access: Access,
     http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
@@ -101,12 +98,12 @@ fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
 
 impl Node {
     pub fn new(store: Store, settings: Settings) -> Node {
-        let Settings { url, max_qos, buffer_size, proxies, tls, peers, access } = settings;
+        let Settings { url, max_qos, buffer_size, tls, peers, access } = settings;
         let http = Client::builder(TokioExecutor::new()).build(peers);
         let (state, wake_store, wake_directory) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
         let id = Uuid::new_v4();
-        Node { id, store, url, max_qos, proxies, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory }
+        Node { id, store, url, max_qos, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory }
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {

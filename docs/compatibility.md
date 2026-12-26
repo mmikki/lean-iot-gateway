@@ -50,7 +50,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 |---|---|---|---|---|
 | T1 | TLS 1.2 and 1.3, ECDHE with AES-GCM (TLS-2, 3, 6) | Must | Real client with 1.3. 1.2: tested, but not with the real client | C, A |
 | T2 | A client certificate is required, and its chain checked against the manufacturers' CAs, several at once | Must | Tested, with three makers' CAs at once | C |
-| T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | Real client, with a common name that differs. Refused with an alert (`access_denied`). **Not behind a load balancer that ends TLS:** its header carries only the common name | U, C, A |
+| T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | Real client, with a common name that differs. Refused with an alert (`access_denied`) | U, C, A |
 | T4 | Device certificates as IEEE 802.1AR allows (ID-5, 7): keys P-256, P-384 and RSA-2048, no expiry (`99991231235959Z`), a hardware module name in `subjectAltName`, no extended key usage | Must | Tested: each kind of key, signed by each kind of CA, with TLS 1.2 and 1.3. Real client: P-256 only | C |
 | T5 | Intermediate CA certificates sent by the device are used (ID-6). Without them, or if another device signed the certificate, it is refused | Must | Tested, with up to two. The client itself doesn't yet promise to send them | C |
 | T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits minutes, not seconds: 5 to 10 at first, and longer each time (CONN-10) | Must | Real client. Only alerts that the client takes for a refusal: tested, for ten kinds of bad certificate chain | C, A |
@@ -144,6 +144,8 @@ latest code. A new client release moves the pin together with this page.
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
+- **The gateway ends the TLS itself** (26 December 2026). Behind a load balancer that ends it, the identity came in a header with the common name,
+  not the serial number (T3), and whoever reached the gateway past the load balancer could claim any. The proof of concept still has that way.
 - **A hold may take about 2 seconds** (26 December 2026), as shutting out does. Each node asks the database that often. A release can't
   wait: the back end then answers `stored`, and the device sends at once. So a node asks the database before it drops or holds back anything.
 

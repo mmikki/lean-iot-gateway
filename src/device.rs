@@ -2,8 +2,8 @@
 
 use crate::codec::{self as m, Error};
 use crate::node::Node;
-use crate::{proxy_header, tls};
-use bytes::BytesMut;
+use crate::tls;
+use bytes::{Bytes, BytesMut};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -70,11 +70,6 @@ impl From<std::io::Error> for End {
 
 /// Reads one packet and tells the node, until it is over.
 pub async fn serve(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
-    let from_proxy = socket.peer_addr().is_ok_and(|a| node.proxies.contains(&a.ip()));
-    if !node.proxies.is_empty() && !from_proxy {
-        node.count("not_from_proxy", 1);
-        return node.gone(&device);
-    }
     if let Some(acceptor) = &node.tls {
         match timeout(CONNECT_TIMEOUT, acceptor.accept(socket).into_fallible()).await {
             Ok(Ok(stream)) => {
@@ -129,15 +124,10 @@ async fn talk(node: Arc<Node>, device: Arc<Device>, mut socket: impl AsyncRead +
     node.gone(&device);
 }
 
-/// Waits until `take` finds something whole in the buffer.
-async fn next<T>(
-    from: &mut (impl AsyncRead + Unpin),
-    buffer: &mut BytesMut,
-    end: Instant,
-    mut take: impl FnMut(&mut BytesMut) -> Result<Option<T>, Error>,
-) -> Result<T, End> {
+/// Waits until a whole packet is in the buffer.
+async fn next(from: &mut (impl AsyncRead + Unpin), buffer: &mut BytesMut, end: Instant) -> Result<(u8, Bytes), End> {
     loop {
-        if let Some(x) = take(buffer)? {
+        if let Some(x) = m::take_packet(buffer, MAX_PACKET)? {
             return Ok(x);
         }
         buffer.reserve(2048);
@@ -196,11 +186,8 @@ impl Device {
     ) -> Result<std::convert::Infallible, End> {
         let mut buffer = BytesMut::new();
         let end = Instant::now() + CONNECT_TIMEOUT;
-        let mut certified = self.certified.get().cloned();
-        if !node.proxies.is_empty() {
-            certified = Some(next(from, &mut buffer, end, proxy_header::take).await?);
-        }
-        let (first, body) = next(from, &mut buffer, end, |b| m::take_packet(b, MAX_PACKET)).await?;
+        let certified = self.certified.get().cloned();
+        let (first, body) = next(from, &mut buffer, end).await?;
         if first >> 4 != m::CONNECT {
             return Err(End::Because(0x82));
         }
@@ -235,7 +222,7 @@ impl Device {
         self.decided.notified().await;
         let silence = Duration::from_secs(keepalive as u64) * 3 / 2;
         loop {
-            let (first, body) = next(from, &mut buffer, Instant::now() + silence, |b| m::take_packet(b, MAX_PACKET)).await?;
+            let (first, body) = next(from, &mut buffer, Instant::now() + silence).await?;
             if self.state.lock().unwrap().closed {
                 return Err(End::Over); // what comes after we closed it doesn't count
             }
@@ -243,7 +230,7 @@ impl Device {
         }
     }
 
-    async fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: bytes::Bytes) -> Result<(), End> {
+    async fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: Bytes) -> Result<(), End> {
         match first >> 4 {
             m::PUBLISH => return self.publish(node, i, m::read_publish(first & 15, body, i.version)?).await,
             m::PINGREQ => self.write(&[m::PINGRESP << 4, 0]),

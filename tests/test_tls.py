@@ -124,36 +124,6 @@ def test_the_alert_reaches_a_slow_client(pki, cloud):
             tls.read(1)
 
 
-SIGNATURE = b"\r\n\r\n\0\r\nQUIT\n"
-
-
-def header(name=b"SN-1", tls=7, verify=0, signature=SIGNATURE, command=0x21):
-    ssl_part = bytes([tls]) + verify.to_bytes(4) + b"\x22" + len(name).to_bytes(2) + name
-    rest = bytes(12) + b"\x20" + len(ssl_part).to_bytes(2) + ssl_part
-    return signature + bytes([command, 0x11]) + len(rest).to_bytes(2) + rest
-
-
-def test_the_identity_header():
-    """Behind a load balancer that ends the TLS, its header is the identity."""
-    g = Gateway(18834, 18086, PROXY_FROM="127.0.0.1")
-
-    def answer(first, source="127.0.0.1"):
-        d = Raw(g.mqtt, connect=False, dial=lambda: socket.create_connection(("127.0.0.1", g.mqtt), 5, (source, 0)))
-        try:
-            d.s.sendall(first + Raw.connect_packet("SN-1"))
-        except OSError:
-            return None
-        got = d.read()
-        return got and got[2][1]
-    assert answer(header()) == 0                                    # as HAProxy writes it
-    assert answer(header(), source="127.0.0.2") is None             # the same from elsewhere
-    assert answer(b"") is None                                      # none
-    for forged in (header(tls=1), header(tls=6), header(verify=20), header(name=b""), header(name=b"\xff"),
-                   header(command=0x20), header(signature=b"x" * 12), header()[:40] + b"\xff" * 30):
-        assert answer(forged) is None, forged
-    g.stop()
-
-
 def test_a_blocked_device(pki, cloud):
     a, b = cloud[0]
     d = device(pki, "SN-3", "SN-3")

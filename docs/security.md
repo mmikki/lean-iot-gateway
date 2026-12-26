@@ -203,7 +203,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
 | **S11** | Limits for each device: messages a second, bytes a day | **Missing** |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
-| **S13** | Behind a load balancer that ends the TLS, the identity is still the serial number | **Wrong:** it is the common name. Suggested: remove this way of running it |
+| **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 
 | **S14** | A limit on connections to the HTTPS port | **Missing.** Whoever reaches that network can use them up without a token. A slow handshake ends after 10 seconds, a slow request doesn't |
 

@@ -2,7 +2,7 @@
 
 use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
-use crate::{limits, proxy_header, tls};
+use crate::{limits, tls};
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -27,7 +27,6 @@ fn packets() {
             }),
             "filters" => read_filters(body, version, x["options"].as_bool().unwrap())
                 .map(|(packet_id, filters)| json!({"packet_id": packet_id, "filters": filters})),
-            "proxy" => proxy_header::take(&mut BytesMut::from(&data[..])).map(|name| json!(name)),
             "write" => {
                 if write_publish(x["topic"].as_str().unwrap(), &unhex(&x["payload"]), version) != data {
                     wrong.push(name);
@@ -145,15 +144,12 @@ fn identity() {
 /// Changes good packets at random; it isn't guided by coverage.
 #[test]
 fn random_input() {
-    let header = [proxy_header::SIGNATURE, b"\x21\x11\0\x1b", &[0; 12], b"\x20\0\x0c\x07\0\0\0\0\x22\0\x04SN-1"].concat();
-    let good: [&[u8]; 5] = [
+    let good: [&[u8]; 4] = [
         b"\x10\x10\0\x04MQTT\x05\x02\0\x3c\0\0\x03dev",
         b"\x10\x1a\0\x04MQTT\x05\x02\0\x3c\x0a\x27\0\0\0\x64\x26\0\0\0\0\0\x03dev",
         b"\x32\x0a\0\x03a/b\0\x07\0xy",
         b"\x82\x09\0\x01\0\0\x03a/b\0",
-        &header,
     ];
-    assert_eq!(proxy_header::take(&mut BytesMut::from(&header[..])), Ok(Some("SN-1".into())));
     let mut state = 88172645463325252u64;
     let mut random = move |n: usize| {
         state ^= state << 13;
@@ -175,7 +171,6 @@ fn random_input() {
                 _ => data.truncate(at + 1),
             }
         }
-        let _ = proxy_header::take(&mut BytesMut::from(&data[..]));
         let mut buffer = BytesMut::from(&data[..]);
         while let Ok(Some((first, body))) = take_packet(&mut buffer, 1 << 17) {
             let _ = read_connect(body.clone());

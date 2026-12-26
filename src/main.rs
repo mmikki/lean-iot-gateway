@@ -7,7 +7,6 @@ mod codec;
 mod device;
 mod limits;
 mod node;
-mod proxy_header;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -46,15 +45,12 @@ async fn run() -> store::Result<()> {
         value => Ok(value),
     };
     let port = env("HTTP_PORT", "8080");
-    let proxies: std::collections::HashSet<_> =
-        env("PROXY_FROM", "").split(',').filter(|p| !p.is_empty()).map(str::parse).collect::<Result<_, _>>()?;
     let certificate = |cert: String, key: &str| match cert {
         none if none.is_empty() => Ok(None),
         file => tls::Certificate::open(file, env(key, "")).map(Some),
     };
     // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files, for the devices. HANDSHAKES: new ones a second.
-    let cert = if proxies.is_empty() { needed("TLS_CERT", "any device could pose as another")? } else { env("TLS_CERT", "") };
-    let for_devices = certificate(cert, "TLS_KEY")?;
+    let for_devices = certificate(needed("TLS_CERT", "any device could pose as another")?, "TLS_KEY")?;
     let acceptor = for_devices.clone().map(|c| tls::acceptor(c, &env("TLS_CLIENT_CA", ""))).transpose()?;
     // HTTP_CERT, HTTP_KEY: for the services and the other nodes, not the certificate that devices see.
     // HTTP_CA: who signed the other nodes'.
@@ -72,7 +68,6 @@ async fn run() -> store::Result<()> {
         max_qos: env("MAX_QOS", "0").parse::<u8>()?.min(1),
         // BUFFER_MB: for messages that wait for the database. The largest message needs a part of one.
         buffer_size: env("BUFFER_MB", "64").parse::<usize>()?.clamp(1, 4095) << 20,
-        proxies,
         tls: acceptor,
         peers,
         access,

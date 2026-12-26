@@ -175,7 +175,8 @@ def full():
     with psycopg.connect(os.environ["DB"]) as c:
         c.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
         start = time.monotonic()
-        threading.Thread(target=lambda: [other.publish("d2c/MODEL-0001/x", b"x" * 100_000, 1, i) for i in range(1, 101)], daemon=True).start()
+        sender = threading.Thread(target=lambda: [other.publish("d2c/MODEL-0001/x", b"x" * 100_000, 1, i) for i in range(1, 101)], daemon=True)
+        sender.start()
         wait_for(lambda: get("/stats").get("up_waited", 0) >= 1, "another device has filled the buffer")
         check([ping() for _ in range(3)] == ["sent"] * 3, "three commands reach the device")
         wait_for(lambda: len(events("app.command")) == 3 and get("/stats")["up_waited"] >= 2, "it replies, and the gateway doesn't read that")
@@ -184,6 +185,7 @@ def full():
         stats = get("/stats")
         check(stats["waiting_bytes"] <= 1 << 20 and results() == [], f"after a minute {stats['waiting_bytes']} bytes wait, and it was told nothing")
     back = time.monotonic()
+    sender.join(60)                                     # a TLS connection in Python isn't for two threads at once
     check([other.read(60) for _ in range(100)] == [(m.PUBACK, 0, i.to_bytes(2)) for i in range(1, 101)], "the other device's 100 messages are stored")
     wait_for(lambda: results() == [1, 1, 1], "its three replies are acknowledged, none refused or given up", 90)
     print(f"{time.monotonic() - back:.1f} s after the database came back")
