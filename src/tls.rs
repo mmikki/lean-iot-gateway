@@ -71,6 +71,21 @@ pub fn client(ca: &str) -> Result<ClientConfig> {
         .with_no_client_auth())
 }
 
+/// rustls answers a certificate with a false or unknown signature with the alert `decrypt_error`. lean-c-iot-client doesn't take
+/// that for a refusal, and would soon try again. This makes it `bad_certificate`.
+fn refusal(e: rustls::Error) -> rustls::Error {
+    #[allow(deprecated)] // rustls may still use the ones without a context
+    match e {
+        rustls::Error::InvalidCertificate(
+            CertificateError::BadSignature
+            | CertificateError::UnsupportedSignatureAlgorithm
+            | CertificateError::UnsupportedSignatureAlgorithmContext { .. }
+            | CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. },
+        ) => CertificateError::BadEncoding.into(),
+        other => other,
+    }
+}
+
 /// Besides the chain, checks that the certificate names one device. Here, and not after the handshake, so
 /// that the device gets an alert. It then waits for minutes, not seconds, before it tries again.
 #[derive(Debug)]
@@ -83,7 +98,7 @@ impl ClientCertVerifier for DeviceVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> std::result::Result<ClientCertVerified, rustls::Error> {
-        let verified = self.0.verify_client_cert(cert, intermediates, now)?;
+        let verified = self.0.verify_client_cert(cert, intermediates, now).map_err(refusal)?;
         serial_number(cert).map(|_| verified).ok_or(CertificateError::ApplicationVerificationFailure.into()) // access_denied
     }
 
