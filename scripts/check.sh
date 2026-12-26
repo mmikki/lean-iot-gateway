@@ -46,19 +46,22 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {   # real-client SCENARIO, of tests/real_client.py
+real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`: tests/milestone.py
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
     podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' || return 1
-    pod_up --add-host emqx:127.0.0.1 || return 1              # the name in the server's certificate
+    local share=; [ "$1" != milestone ] || share=--share=net,ipc,uts,pid        # it stops the database's processes, and the device's
+    pod_up --add-host emqx:127.0.0.1 $share || return 1       # the name in the server's certificate
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
+    [ "$1" = milestone ] ||       # it starts its nodes itself
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
         -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
     podman run -d --pod "$pod" --name "$pod-device" --user 0 -v "$pod:/out" $device \
-        sh -c 'ln -s /out/devices /devices; exec python3 /usr/local/lib/demo/run_devices.py'
-    in_pod --rm -v "$pod:/keys:ro" $image:tests python tests/real_client.py "$1"; local result=$?
+        sh -c 'ln -s /out/devices /devices; python3 /usr/local/lib/demo/run_devices.py | tee /out/device.log'
+    local script="tests/real_client.py $1"; [ "$1" != milestone ] || script=tests/milestone.py
+    in_pod --rm -v "$pod:/keys:ro" $image:tests python $script; local result=$?
     echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 60 | cut -c 1-300
     return $result
 }
@@ -86,7 +89,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) finish; start real-client limits; start real-client outage; finish ;;
+    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; finish ;;
     esac
 done
 finish

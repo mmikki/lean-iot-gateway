@@ -34,7 +34,7 @@ def alive(d):
 
 @pytest.mark.parametrize("version", [m.V311, m.V5])
 def test_a_new_device_may_send_little(qos1, stored, new, version):
-    """What it may not send is acknowledged and dropped. A refusal could keep the real client away for 10 minutes, for a message
+    """What it may not send is acknowledged and dropped. A refusal could keep the real client away for minutes, for a message
     that it sent before it was held."""
     before = qos1.get("/stats").get("up_held", 0)
     d = Raw(qos1.mqtt, new, version=version)

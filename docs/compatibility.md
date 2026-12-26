@@ -53,7 +53,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | Real client, with a common name that differs. Refused with an alert (`access_denied`). **Not behind a load balancer that ends TLS:** its header carries only the common name | U, C, A |
 | T4 | Device certificates as IEEE 802.1AR allows (ID-5, 7): keys P-256, P-384 and RSA-2048, no expiry (`99991231235959Z`), a hardware module name in `subjectAltName`, no extended key usage | Must | Tested: each kind of key, signed by each kind of CA, with TLS 1.2 and 1.3. Real client: P-256 only | C |
 | T5 | Intermediate CA certificates sent by the device are used (ID-6). Without them, or if another device signed the certificate, it is refused | Must | Tested, with up to two. The client itself doesn't yet promise to send them | C |
-| T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits 10 minutes and more, not seconds (CONN-10) | Must | Real client. Only alerts that the client takes for a refusal: tested, for ten kinds of bad certificate chain | C, A |
+| T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits minutes, not seconds: 5 to 10 at first, and longer each time (CONN-10) | Must | Real client. Only alerts that the client takes for a refusal: tested, for ten kinds of bad certificate chain | C, A |
 | T7 | A new server certificate and key without ending connections. The client doesn't check revocation, so they should live for weeks (TLS-11) | Must | Tested | C |
 | T8 | Small TLS records, if the client was built to ask for them (TLS-9, off by default, TLS 1.2) | Should | Never tried. As far as we know rustls ignores the request, but can be set to small records for all | C, A |
 | T9 | A device that asks for an ALPN name on port 443 gets a connection (CONN-7) | Should | Never tried | C |
@@ -121,11 +121,14 @@ a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-clo
 
 ## The first milestone's test
 
+**Passed on 26 December 2026,** with client 0.6.0: [tests/milestone.py](../tests/milestone.py), run by `scripts/check.sh real-client`. In step 6 the device is
+turned off and on, instead of waiting for those minutes.
+
 One run with the real client, on two gateway nodes, with certificates whose common name and serial number **differ**:
 
 1. A new device connects, registers, and is held. It takes its configuration and an order to restart, but no command, and can't publish telemetry.
 2. It is released. Telemetry flows, and it answers a command.
-3. Its node is killed. It connects to the other node, registers again, and no acknowledged message is lost.
+3. Its node is killed, with messages that it hasn't stored yet. It connects to the other node, registers again, and no acknowledged message is lost.
 4. The database is away for a minute. No QoS 1 message is lost, and no device waits longer than its normal retry.
 5. It is held again while connected, and stops at once. Then it is shut out, and waits minutes before it tries again.
 6. It is let in again, limited. It is released, and works.
@@ -137,7 +140,7 @@ latest code. A new client release moves the pin together with this page.
 
 - **An old message from a held device** (26 December 2026) is acknowledged, dropped and counted (`up_held`). A QoS 1 message under way when a
   connection breaks is sent again *before* the new registration, when the device may already be held. Refusing it (0x87) could make the
-  client wait 10 minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
+  client wait for minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
