@@ -1,0 +1,53 @@
+# lean-iot-gateway
+
+A small MQTT server for devices that use
+[lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client). Devices talk to the cloud and the cloud
+talks to devices, over mutual TLS. Devices never talk to each other, so it needs no message broker.
+
+> **Status: a plan. There is no code here yet.** The first milestone is to prove that the real client works
+> with it in full: [docs/compatibility.md](docs/compatibility.md). Until then, use Mosquitto or EMQX.
+
+## How it works
+
+```text
+device ── mutual TLS, MQTT 5 ──> gateway node ──> PostgreSQL <── back end: registration,
+device ──────────────────────>  gateway node ──>             <── configuration, commands
+                                     ^                                │
+                                     └────── HTTP: send to device ────┘
+```
+
+- **Up:** a node stores each message in PostgreSQL, and only then acknowledges it (QoS 1).
+- **Down:** the back end gives a message to any node, which finds the node that has the device. The answer
+  says at once if the device is offline. Nothing is queued: whoever sent it decides whether to send again.
+- **Several nodes** share the devices. If one dies, its devices connect to another.
+
+## What it is not
+
+- **Not a general MQTT broker.** No messages between devices, stored sessions, retained messages or QoS 2.
+- **Not a whole cloud.** What a registration, a configuration or a command *means* is the back end's to decide.
+  The gateway carries them, and enforces who may send and receive what.
+- **Not ready for production.** The aim is a reference server, tested as a production server should be.
+
+## Where it comes from
+
+The proof of concept, `mqtt-server-poc`, built the same gateway in Python, Go and Rust and compared them. The
+Rust gateway did 12 hours with 2,000 simulated devices: 4.3 million commands, none over a second, and no
+growing memory. That project stays as it is, for learning. This one continues with Rust only.
+
+## The order of work
+
+1. **Skeleton:** the Rust gateway from the proof of concept, its checks on GitHub, a protected `main`.
+2. **Compatibility:** every "must" in [the contract](docs/compatibility.md) has a test that passes.
+   Nothing new is added before that.
+3. **For real use:** authentication of the HTTP interface, limits for each device, deletion of old messages,
+   measurements.
+
+## Related projects
+
+| Project | What it is |
+|---|---|
+| [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client) | The client in the device. It decides what the gateway must do |
+| [lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo) | A whole demo cloud with EMQX as its broker: the back end that this gateway doesn't have |
+| [tiny-test-harness](https://github.com/mmikki/tiny-test-harness) | Tests devices against faulty networks and servers |
+
+Licensed under Apache-2.0 ([LICENSE](LICENSE)).

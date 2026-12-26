@@ -1,0 +1,149 @@
+# What lean-c-iot-client needs from this gateway
+
+**A draft, of 26 December 2026,** for client **0.6.0**. It lists what the client needs from a server, what the
+proof of concept's Rust gateway (`mqtt-server-poc`, commit `cf1cd0a`) does today, and which test must prove it.
+
+**Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-guide.md),
+[requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/requirements.md) (names such as CONN-9),
+[interoperability notes](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-interop.md) and its code. If they
+disagree with this page, they are right.
+
+## In short
+
+**The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
+report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
+
+**Four things must change before it is compatible:**
+
+1. **The wrong name is read from the certificate** ([T3](#tls-and-identity)). The client's identity is the subject's
+   `serialNumber`. The gateway reads the common name. No test noticed, because the test certificates have the same text in both.
+2. **There are no limited devices** ([A2 to A5](#what-a-device-may-do)). The client's security model needs every device to be
+   limited to registration, configuration and maintenance until the cloud releases it. The gateway lets every device use
+   all of its own topics.
+3. **An overloaded gateway loses data and sends devices away** ([M8](#mqtt)). When its buffer is full, it answers a QoS 1 message
+   with "quota exceeded" (0x97). The client takes that as final: it drops the message, and if the connection ends within a
+   minute, waits about 10 minutes.
+4. **The HTTP interface has no authentication** ([B5](#the-back-ends-interface)). Whoever reaches it can release any device.
+
+## How to read the tables
+
+| Need | |
+|---|---|
+| **Must** | The first milestone: the client doesn't work, or isn't safe, without it |
+| **Should** | An optional part of the client needs it, or it makes operation much easier |
+| **No** | Left out on purpose. The reason is given |
+
+| Today | What is known about the proof of concept's Rust gateway |
+|---|---|
+| **Real client** | Seen with the real client 0.6.0 on 26 December 2026 |
+| **Tested** | It has an automatic test, with another client |
+| **In code** | The code does it, or should. No test |
+| **Partly**, **missing** | As it says |
+
+| Test | The level that must prove it |
+|---|---|
+| **U** | Unit: Rust code alone, no network |
+| **C** | Component: one real gateway and PostgreSQL, tested from outside |
+| **A** | Application: the real client, several nodes, and faults |
+
+## TLS and identity
+
+| | The client needs | Need | Today | Test |
+|---|---|---|---|---|
+| T1 | TLS 1.2 and 1.3, ECDHE with AES-GCM (TLS-2, 3, 6) | Must | Real client with 1.3. 1.2: in code | C, A |
+| T2 | A client certificate is required, and its chain checked against the manufacturers' CAs, several at once | Must | Tested with one CA. Several: in code | C |
+| T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | **Missing:** the common name is used | U, C, A |
+| T4 | Device certificates as IEEE 802.1AR allows (ID-5, 7): keys P-256, P-384 and RSA-2048, no expiry (`99991231235959Z`), a hardware module name in `subjectAltName`, no extended key usage | Must | P-256 only, in an ordinary certificate. The rest never tried | C |
+| T5 | Intermediate CA certificates sent by the device are used (ID-6) | Must | In code | C |
+| T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits 10 minutes and more, not seconds (CONN-10) | Must | Real client | C, A |
+| T7 | A new server certificate and key without ending connections. The client doesn't check revocation, so they should live for weeks (TLS-11) | Must | Tested | C |
+| T8 | Small TLS records, if the client was built to ask for them (TLS-9, off by default, TLS 1.2) | Should | Never tried. As far as we know rustls ignores the request, but can be set to small records for all | C, A |
+| T9 | A device that asks for an ALPN name on port 443 gets a connection (CONN-7) | Should | Never tried | C |
+| T10 | TLS session resumption | No | The client doesn't resume (TLS-10) | |
+
+## What a device may do
+
+| | The client needs | Need | Today | Test |
+|---|---|---|---|---|
+| A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested, but by the common name: T3 | C |
+| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...` and `fw/get` below `d2c/{serial}/` | Must | **Missing** | U, C, A |
+| A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message is refused, and its sender told why | Must | **Missing** | U, C, A |
+| A4 | It may subscribe to everything below `c2d/{serial}/` in both states, so its release needs no new subscription | Must | Real client | C |
+| A5 | Release and hold apply at once to a connected device, on whichever node, without ending the connection | Must | **Missing** | C, A |
+| A6 | Released, it may use everything below its own `d2c/{serial}/` and `c2d/{serial}/`, and nothing else: refused with 0x87 | Must | Tested | C |
+| A7 | Shut out: refused at CONNACK (0x87). If connected, ended with 0x98, which the client doesn't take as a refusal (CONN-9) | Must | Real client. Ending the connection takes up to about 2 seconds | C, A |
+| A8 | Many devices held, released or shut out in batches, so that they don't all come back in the same second | Should | One at a time | C, A |
+| A9 | Revocation lists (CRL, OCSP) | No | Shutting out does the same, and can be undone. The cloud guide wants revocation only for stolen keys | |
+
+## MQTT
+
+| | The client needs | Need | Today | Test |
+|---|---|---|---|---|
+| M1 | MQTT 5: CONNECT, PUBLISH, SUBSCRIBE, UNSUBSCRIBE, PINGREQ and DISCONNECT, with reason codes | Must | Real client. UNSUBSCRIBE: tested | U, C, A |
+| M2 | MQTT 3.1.1, which the client has as a build option (MQTT-2) | Should | Tested with paho. That build of the client: never tried | C, A |
+| M3 | CONNACK announces what is missing: no retained messages, no shared subscriptions, session expiry 0, the largest packet | Must | Tested | C |
+| M4 | **QoS 1 up:** PUBACK only once the message is stored | Must | Real client | C, A |
+| M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6). With a clean session, it reports them as lost | Must | A first connection: real client. Messages under way: never tried | C, A |
+| M6 | QoS 1 subscriptions are granted QoS 0. The client accepts that | Must | Real client | C, A |
+| M7 | The keep-alive the client asks for, at most 20 minutes. Silence for 1.5 times that ends the connection (0x8D) | Must | Tested | C |
+| M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | **Wrong:** 0x97 | U, C, A |
+| M9 | A shutdown or a lost node says 0x8B where it can, so devices return at their normal pace | Must | Tested | C, A |
+| M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
+| M11 | Nothing larger than the device's Maximum Packet Size (1,024 bytes by default) is sent. The sender is told `too_large` | Must | Tested | U, C |
+| M12 | Message expiry, content type and payload format are passed on in both directions. The forwarder uses them (FWD-13) | Should | Missing: read and dropped | U, C, A |
+| M13 | The will (MQTT-9). The gateway knows when a device is gone, and could store it | Should | Accepted and ignored | C |
+| M14 | Retained messages | No | Announced in CONNACK. The forwarder then holds retained QoS 1 messages back, so its rules mustn't ask for retain | |
+| M15 | Stored sessions, and QoS 1 to the device | No | The cloud guide says to expect a reply to each command and send again, and to send none before `stored`. So a queue isn't needed | |
+| M16 | QoS 2, topic aliases, shared subscriptions, moving a device to another server | No | The client never uses them, and never follows a server reference (CONN-11) | |
+
+## The back end's interface
+
+The client talks to a back end *through* the gateway. The gateway must carry all of this, but not understand it.
+
+| | The back end needs | Need | Today | Test |
+|---|---|---|---|---|
+| B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. The back end reads the database itself; no interface is defined | C, A |
+| B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | In the proof of concept's command service, tested. Not a part of the gateway | C, A |
+| B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | Real client: `sent`. The others: tested | C |
+| B4 | To hold, release, shut out and let in a device | Must | Only shut out and let in | C |
+| B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each | Must | **Missing:** no authentication | C |
+| B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
+| B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Totals only, for each node | C |
+
+## What the back end must do itself
+
+Not the gateway's work, but nothing works without it. The first milestone needs a small one for the tests. lean-iot-cloud-demo has
+a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-cloud-demo/blob/main/docs/duties.md) with its tests.
+
+- **Registration:** store, then answer `stored`, `hold` or `refused`, with the same `req`. The device asks again until `stored`.
+  Release the device in the gateway first, and only then answer `stored`.
+- **Configuration:** store reports, acknowledge them, and send what differs, within the limits the device announced.
+- **Commands:** only after `stored`, each with an ID and an expiry, and again if no reply comes.
+- **Maintenance, firmware pieces,** and the answer to devices that ask whether they are still heard (`check`).
+
+## The first milestone's test
+
+One run with the real client, on two gateway nodes, with certificates whose common name and serial number **differ**:
+
+1. A new device connects, registers, and is held. It takes its configuration and an order to restart, but no command, and can't publish telemetry.
+2. It is released. Telemetry flows, and it answers a command.
+3. Its node is killed. It connects to the other node, registers again, and no acknowledged message is lost.
+4. The database is away for a minute. No QoS 1 message is lost, and no device waits longer than its normal retry.
+5. It is held again while connected, and stops at once. Then it is shut out, and waits minutes before it tries again.
+6. It is let in again, and works.
+
+Every "must" above has its own test besides. The versions are pinned: every change is tested with client 0.6.0, and once a week with its
+latest code. A new client release moves the pin together with this page.
+
+## Questions to decide
+
+1. **An old message from a held device.** A QoS 1 message under way when a connection breaks is sent again *before* the new registration. If the
+   device is held by then, the limit refuses it (0x87), and the client may wait 10 minutes at its next disconnection.
+   The cloud guide says both "accept it" and "limited devices may publish nothing else".
+   **Suggestion:** acknowledge it, don't pass it on, and count it. Then ask the client project to make the guide clear.
+2. **How the back end gets messages** (B1, B2): reading the database, as now, or an interface of the gateway.
+   **Suggestion:** a documented table at first. It is simple and proven, but ties the back end to PostgreSQL.
+3. **MQTT 3.1.1** (M2): it can't say why something is refused, which complicates every rule here.
+   **Suggestion:** keep the code, but leave it out of the first milestone.
+4. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
+   **Suggestion:** leave it out.
