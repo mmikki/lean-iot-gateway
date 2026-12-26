@@ -201,7 +201,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
 | **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
-| **S11** | Limits for each device: messages a second, bytes a day | **Missing** |
+| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The device's own report is missing |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 
@@ -217,7 +217,7 @@ Whoever deploys it must do these. Without them the system isn't safe, however go
 - **Sign the firmware,** and let the device check it before it runs.
 - **Separate the networks:** only port 8883 is open to the internet, and only for the nodes.
 - **Keep secrets in a store made for them,** not in files in a repository, images or chat.
-- **Watch:** refused devices, refused callers, two connections with one identity, a sudden number of holds or releases. An alarm that reaches nobody is none.
+- **Watch:** refused devices, refused callers, two connections with one identity, a sudden number of holds or releases, and the open [alarms](limits.md#the-alarm). An alarm that reaches nobody is none.
 - **Practise:** change a token, renew a certificate, hold a hundred devices and release them, restore the database. The first time shouldn't be the real one.
 - **Know the law that applies.** Telemetry about people is personal data. In the EU, whoever sells products with digital elements has had to report
   exploited weaknesses since 11 September 2026, and must meet the rest of the Cyber Resilience Act from 11 December 2027

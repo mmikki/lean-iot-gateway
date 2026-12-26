@@ -3,7 +3,8 @@ application. scripts/check.sh real-client runs both:
 real_client.py limits     it is held, released, commanded, held again and shut out
 real_client.py outage     the database takes nothing for a minute
 real_client.py clean      as outage, but it asks for no kept session
-real_client.py full       as outage, while another device has filled the gateway's buffer"""
+real_client.py full       as outage, while another device has filled the gateway's buffer
+real_client.py crazy      it sends more than its kind may, is held, repaired and released"""
 
 import base64
 import json
@@ -13,6 +14,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from itertools import count
 from pathlib import Path
@@ -61,6 +63,13 @@ def device_says(kind, seconds=20):
                 return payload
         time.sleep(0.1)
     check(False, f"no {kind} from the device")
+
+
+def new_registration():
+    """The device may have sent the first one twice."""
+    while (again := json.loads(device_says("register", 60))["req"]) == req:
+        pass
+    return again
 
 
 def answer(result):
@@ -139,7 +148,7 @@ def outage():
     while missing:
         missing.discard(json.loads(device_says("reply", 60))["id"])
     check(True, f"all three replies are stored, {time.monotonic() - back:.1f} s after the database came back")
-    again = json.loads(device_says("register", 60))["req"]
+    again = new_registration()
     publish("register/ack", {"v": 1, "req": again, "result": "stored"})
     check(ping() == "sent", f"registered again, {time.monotonic() - back:.1f} s after")
     while json.loads(device_says("reply"))["id"] != 4:              # the first three come twice
@@ -156,7 +165,7 @@ def clean():
         check([ping() for _ in range(3)] == ["sent"] * 3, "three commands while the database takes no messages")
         wait_for(lambda: results() == [3, 3, 3], "it gives the connection up, and reports that "
                  "all three replies may not have arrived", 50)
-    again = json.loads(device_says("register", 60))["req"]
+    again = new_registration()
     check(publish("register/ack", {"v": 1, "req": again, "result": "stored"}) == "sent" and ping() == "sent", "registered again")
     wait_for(lambda: results() == [3, 3, 3, 1], "it answers a command, and gets the acknowledgement")
     with psycopg.connect(os.environ["DB"]) as c:
@@ -169,6 +178,9 @@ def full():
     context = ssl.create_default_context(cafile="/keys/emqx/platform-ca.pem")
     context.check_hostname = False
     context.load_cert_chain("/keys/model/model.pem", "/keys/model/model.key")
+    with psycopg.connect(os.environ["DB"]) as c:        # or it would be slowed down
+        c.execute("INSERT INTO kind (kind, slow_messages, slow_bytes) VALUES ('large', 1e9, 1e9)")
+        c.execute("INSERT INTO device_kind VALUES ('MODEL-0001', 'large')")
     put("released", client="MODEL-0001")
     other = Raw(8883, "MODEL-0001", dial=lambda: context.wrap_socket(socket.create_connection(("127.0.0.1", 8883), 5)))
     other.s.settimeout(120)
@@ -189,7 +201,7 @@ def full():
     check([other.read(60) for _ in range(100)] == [(m.PUBACK, 0, i.to_bytes(2)) for i in range(1, 101)], "the other device's 100 messages are stored")
     wait_for(lambda: results() == [1, 1, 1], "its three replies are acknowledged, none refused or given up", 90)
     print(f"{time.monotonic() - back:.1f} s after the database came back")
-    again = json.loads(device_says("register", 60))["req"]
+    again = new_registration()
     publish("register/ack", {"v": 1, "req": again, "result": "stored"})
     check(ping() == "sent", "registered again")
     wait_for(lambda: results() == [1] * 4, "and it answers a command")
@@ -198,5 +210,37 @@ def full():
     check(not [e for e in events("conn.failed") if e["refusals"]], "it was never refused")
 
 
+def crazy():
+    """Its kind may send so little that answering three commands a second is far too much."""
+    with psycopg.connect(os.environ["DB"]) as c:
+        c.execute("INSERT INTO kind (kind, slow_messages, hold_s) VALUES ('quiet', 1, 15)")
+    put(f"kind/{SERIAL}", client="quiet")
+    released()
+    start = time.monotonic()
+    while not get("/alarms"):
+        if time.monotonic() - start > 60:
+            check(False, "it is held")
+        ping()
+        time.sleep(0.3)
+    [alarm] = get("/alarms")
+    check(alarm["cause"] == "flood" and alarm["held"] and alarm["client"] == SERIAL, f"held after {time.monotonic() - start:.0f} s: {alarm}")
+    check(ping() == "held" and get("/stats")["devices"] == 1, "no command reaches it, and it is still connected")
+    check(answer("hold") == "sent", "it is told that it is held")
+    time.sleep(5)                                       # what was on its way is acknowledged and dropped
+    try:
+        put("released")
+        check(False, "it isn't released while the alarm is open")
+    except urllib.error.HTTPError as e:
+        check(e.code == 409, "it isn't released while the alarm is open")
+    put(f"kind/{SERIAL}", client="default")             # the repair
+    body = json.dumps([alarm["id"]]).encode()
+    urllib.request.urlopen(urllib.request.Request(f"{API}/alarms/close", body, TOKEN), timeout=5).close()
+    put("released")
+    check(answer("stored") == "sent" and ping() == "sent", "the alarm is closed, and it is released")
+    device_says("reply")
+    check(not events("conn.failed") and len(events("mqtt.connect_sent")) == 1, "it answers, on the same connection as in the beginning")
+    check(set(results()) == {1} and get("/alarms") == [], "it was never refused, and there is no new alarm")
+
+
 req = json.loads(device_says("register"))["req"]
-{"limits": limits, "outage": outage, "clean": clean, "full": full}[sys.argv[1]]()
+{"limits": limits, "outage": outage, "clean": clean, "full": full, "crazy": crazy}[sys.argv[1]]()

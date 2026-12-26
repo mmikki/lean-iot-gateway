@@ -34,6 +34,7 @@ device ──────────────────────>  gate
 [docs/security.md](docs/security.md) says what is protected, from whom and why, for the whole system: devices, gateway, back end and
 people. It also says what is missing. [docs/messages.md](docs/messages.md) says how services read what the devices sent, and
 [docs/running.md](docs/running.md) how to set it up: database users, certificates and tokens.
+[docs/limits.md](docs/limits.md) says what happens when a device goes crazy and sends without end.
 
 ## Checking it
 
@@ -43,10 +44,10 @@ minutes, more the first time.
 | Step | What it checks |
 |---|---|
 | `lint` | Format, and the compilers' and linters' warnings |
-| `unit` | The parsers alone: known packets, and random input |
+| `unit` | The parsers and the small rules alone: known packets, random input, and how much a device may send |
 | `component` | Real gateways and a real PostgreSQL, tested from outside, in Python ([tests/](tests/)) |
 | `vulnerabilities` | Known faults in the packages and the image |
-| `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in. Not on GitHub: it needs an image that lean-iot-cloud-demo builds |
+| `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in, crazy and repaired. Not on GitHub: it needs an image that lean-iot-cloud-demo builds |
 
 `scripts/check.sh quick` runs the first two, for every save.
 
@@ -61,7 +62,7 @@ growing memory. That project stays as it is, for learning. This one continues wi
 1. **Skeleton:** the Rust gateway from the proof of concept, its checks on GitHub, a protected `main`.
 2. **Compatibility:** every "must" in [the contract](docs/compatibility.md) has a test that passes.
    Nothing new is added before that, but security: the back end's authentication is built.
-3. **For real use:** limits for each device, measurements.
+3. **For real use:** limits for each device, which are built, and measurements.
 
 ## Related projects
 

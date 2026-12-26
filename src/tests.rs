@@ -2,7 +2,8 @@
 
 use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
-use crate::{limits, tls};
+use crate::limits::{self, Cause, Limits, Meter, Sent};
+use crate::tls;
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -68,6 +69,177 @@ fn a_limited_device() {
     ] {
         assert_eq!((limits::may_send(topic), limits::may_receive(topic)), (send, receive), "{topic}");
     }
+}
+
+/// A device whose time passes as fast as the test likes, with the limits that schema.sql gives.
+struct Sender {
+    limits: Limits,
+    meter: Meter,
+    now: Instant,
+    day: u64,
+    alarms: Vec<(Cause, u64)>, // and after how many seconds
+    start: Instant,
+    dropped: usize,
+}
+
+impl Sender {
+    fn new() -> Sender {
+        let sql = include_str!("../schema.sql");
+        let default = |name: &str| -> f64 {
+            let line = sql.lines().find(|l| l.trim_start().starts_with(&format!("{name} ")) && l.contains("CHECK")).unwrap();
+            line.split("DEFAULT").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap()
+        };
+        let limits = Limits {
+            kind: "default".into(),
+            alarm_messages: default("alarm_messages"),
+            alarm_bytes: default("alarm_bytes"),
+            alarm_s: default("alarm_s"),
+            alarm_day: default("alarm_day"),
+            slow_messages: default("slow_messages"),
+            slow_bytes: default("slow_bytes"),
+            hold_s: default("hold_s"),
+            hold_day: default("hold_day"),
+            held_day: default("held_day"),
+            reconnects: default("reconnects"),
+        };
+        let now = Instant::now();
+        Sender { limits, meter: Meter::new(now, 1), now, day: 1, alarms: vec![], start: now, dropped: 0 }
+    }
+
+    /// `n` messages, each `every` seconds after the one before, or as soon as the gateway reads it.
+    fn send(&mut self, n: usize, every: f64, size: usize, what: Sent) -> f64 {
+        let (begin, mut due) = (self.now, self.now);
+        for _ in 0..n {
+            due += Duration::from_secs_f64(every);
+            self.now = self.now.max(due);
+            let v = self.meter.sent(&self.limits, self.now, self.day, size, what);
+            let after = (self.now - self.start).as_secs();
+            self.alarms.extend(v.alarms.iter().map(|a| (a.cause, after)));
+            self.dropped += v.drop as usize;
+            self.now += v.wait;
+        }
+        (self.now - begin).as_secs_f64()
+    }
+
+    fn causes(&self) -> Vec<Cause> {
+        self.alarms.iter().map(|a| a.0).collect()
+    }
+}
+
+#[test]
+fn a_healthy_device_notices_no_limit() {
+    let mut d = Sender::new();
+    assert!((d.send(86_400, 1.0, 200, Sent::Other) - 86_400.0).abs() < 1.0); // a message each second, all day
+    d.day += 1;
+    let took = d.send(2_900, 0.0, 200, Sent::Other); // what it saved during an outage, at once
+    assert!((55.0..60.0).contains(&took), "{took}");
+    d.send(3_600, 1.0, 200, Sent::Other);
+    d.send(20 * 1_800, 0.05, 80, Sent::Firmware); // an update for half an hour
+    d.send(1, 0.0, 128 << 10, Sent::Other); // the largest message
+    assert_eq!(d.alarms, []);
+}
+
+#[test]
+fn a_crazy_device_is_held_in_a_minute() {
+    for (size, stored) in [(0, 3_200), (200, 3_200), (10_000, 900), (128 << 10, 70)] {
+        let mut d = Sender::new();
+        while d.alarms.is_empty() {
+            d.send(1, 0.0, size, Sent::Other);
+            assert!(d.now - d.start < Duration::from_secs(70), "{size}");
+        }
+        assert!(d.causes() == [Cause::Flood] && d.alarms[0].1 >= 59, "{size}: {:?}", d.alarms);
+        let mut again = Sender::new();
+        again.send(stored, 0.0, size, Sent::Other);
+        assert_eq!(again.causes(), [Cause::Flood], "{size}: it could store more than {stored}");
+    }
+}
+
+/// Breaking the connection, or a moment's rest, doesn't help it. A real rest does.
+#[test]
+fn a_flood_with_pauses() {
+    let mut d = Sender::new();
+    for _ in 0..5 {
+        d.send(1_000, 0.0, 200, Sent::Other); // 20 s
+        d.now += Duration::from_secs(4);
+    }
+    assert_eq!(d.causes(), [Cause::Flood]);
+    let mut d = Sender::new();
+    for _ in 0..10 {
+        d.send(1_000, 0.0, 200, Sent::Other);
+        d.now += Duration::from_secs(300);
+    }
+    assert_eq!(d.alarms, []);
+}
+
+#[test]
+fn an_alarm_needs_ten_minutes() {
+    for (every, size, cause) in [(0.18, 100, vec![Cause::Rate]), (0.21, 100, vec![]), (1.0, 17_000, vec![Cause::Rate])] {
+        let mut d = Sender::new();
+        d.send((620.0 / every) as usize, every, size, Sent::Other);
+        assert_eq!(d.causes(), cause, "{every} {size}");
+    }
+    let mut d = Sender::new();
+    for _ in 0..10 {
+        d.send(5 * 60 * 6, 1.0 / 6.0, 100, Sent::Other); // over it for 5 minutes, then normal for 2
+        d.send(120, 1.0, 100, Sent::Other);
+    }
+    assert_eq!(d.alarms, []);
+}
+
+#[test]
+fn a_day_is_a_day() {
+    let mut d = Sender::new();
+    d.limits.alarm_messages = 1e9;
+    d.send(100, 0.4, 49_000, Sent::Other);
+    d.limits.alarm_bytes = 1e9;
+    d.send(1_100, 0.4, 49_800, Sent::Other); // 50,000 bytes each: 60 MB in all
+    assert_eq!(d.causes(), [Cause::Day]); // once
+    d.day += 1;
+    d.send(900, 0.4, 49_800, Sent::Other);
+    assert_eq!(d.causes(), [Cause::Day]);
+    d.send(4_000, 0.4, 49_800, Sent::Other);
+    assert_eq!(d.causes(), [Cause::Day, Cause::Day, Cause::DayFlood]);
+}
+
+/// What it may send while held has a limit too. A release is a new beginning, for all of it.
+#[test]
+fn held_and_released() {
+    let mut d = Sender::new();
+    d.meter.set_released(false);
+    d.send(4_990, 0.1, 800, Sent::Control); // 1,000 bytes each
+    d.limits.alarm_messages = 1e9; // that alarm isn't the point here
+    d.alarms.clear();
+    d.send(100, 0.1, 800, Sent::Other); // dropped by the node, and doesn't count for this limit
+    assert_eq!((d.dropped, d.causes()), (0, vec![]));
+    d.send(20, 0.1, 800, Sent::Firmware);
+    assert_eq!((d.dropped, d.causes()), (10, vec![Cause::HeldFlood]));
+    d.meter.set_released(true);
+    d.send(20, 0.1, 800, Sent::Control);
+    assert_eq!(d.dropped, 10);
+    d.meter.set_released(true); // said again every 2 s: it changes nothing
+    d.send(49_970, 0.1, 800, Sent::Other);
+    assert_eq!(d.causes(), [Cause::HeldFlood]); // counted from the release
+    d.send(200_000, 0.1, 800, Sent::Other);
+    assert_eq!(d.causes(), [Cause::HeldFlood, Cause::Day, Cause::DayFlood]);
+    d.meter.set_released(false);
+    d.meter.set_released(true);
+    d.send(200_001, 0.1, 800, Sent::Other); // again too much on the same day
+    assert_eq!(d.causes()[3..], [Cause::Day, Cause::DayFlood]);
+}
+
+#[test]
+fn connecting_again_and_again() {
+    let mut d = Sender::new();
+    let mut connect = |every, n| {
+        (0..n)
+            .filter_map(|_| {
+                d.now += Duration::from_secs(every);
+                d.meter.connected(&d.limits, d.now)
+            })
+            .count()
+    };
+    assert_eq!(connect(30, 200), 0); // as a bad network does: 20 in 10 minutes
+    assert_eq!(connect(5, 60), 1);
 }
 
 /// Which right it takes to send. What is only close to a protected topic is protected too.

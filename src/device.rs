@@ -1,6 +1,7 @@
 //! One device's connection, from TLS to its end.
 
 use crate::codec::{self as m, Error};
+use crate::limits::{Limits, Meter, Sent, may_send};
 use crate::node::Node;
 use crate::tls;
 use bytes::{Bytes, BytesMut};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
 
 const MAX_PACKET: usize = 128 * 1024;
@@ -40,8 +41,10 @@ struct State {
 pub struct Device {
     pub epoch: Uuid,
     identity: OnceLock<Identity>,
-    certified: OnceLock<String>, // the certificate's serial number, if TLS ends here
-    released: AtomicBool,        // as this node last heard. Before it refuses anything, it asks the database
+    certified: OnceLock<String>,            // the certificate's serial number, if TLS ends here
+    released: AtomicBool,                   // as this node last heard. Before it refuses anything, it asks the database
+    pub meter: OnceLock<Arc<Mutex<Meter>>>, // from CONNECT on, the same for its next connection
+    limits: Mutex<Option<Arc<Limits>>>,
     state: Mutex<State>,
     wake: Notify,    // something to write, or closed
     closing: Notify, // for a writer that is stuck
@@ -146,6 +149,8 @@ impl Device {
             identity: OnceLock::new(),
             certified: OnceLock::new(),
             released: AtomicBool::new(false),
+            meter: OnceLock::new(),
+            limits: Mutex::default(),
             state: Mutex::default(),
             wake: Notify::new(),
             closing: Notify::new(),
@@ -168,6 +173,17 @@ impl Device {
 
     pub fn set_released(&self, released: bool) {
         self.released.store(released, Relaxed);
+        if let Some(meter) = self.meter.get() {
+            meter.lock().unwrap().set_released(released);
+        }
+    }
+
+    pub fn limits(&self) -> Option<Arc<Limits>> {
+        self.limits.lock().unwrap().clone()
+    }
+
+    pub fn set_limits(&self, limits: Arc<Limits>) {
+        *self.limits.lock().unwrap() = Some(limits);
     }
 
     fn version(&self) -> u8 {
@@ -231,8 +247,21 @@ impl Device {
     }
 
     async fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: Bytes) -> Result<(), End> {
+        let size = body.len();
+        if first >> 4 == m::PUBLISH {
+            let p = m::read_publish(first & 15, body, i.version)?;
+            let what = match p.topic.strip_prefix(&i.up).unwrap_or_default() {
+                "fw/get" => Sent::Firmware,
+                topic if may_send(topic) => Sent::Control,
+                _ => Sent::Other,
+            };
+            let (wait, drop) = node.sent(self, size, what, &p.topic);
+            self.publish(node, i, p, drop).await?;
+            sleep(wait).await; // nothing is read meanwhile, so the device has to wait too
+            return Ok(());
+        }
+        let (wait, _) = node.sent(self, size, Sent::Other, "");
         match first >> 4 {
-            m::PUBLISH => return self.publish(node, i, m::read_publish(first & 15, body, i.version)?).await,
             m::PINGREQ => self.write(&[m::PINGRESP << 4, 0]),
             m::SUBSCRIBE => {
                 // A formality: libraries need the answer. The cloud addresses devices,
@@ -249,10 +278,11 @@ impl Device {
             m::DISCONNECT => return Err(End::Over),
             _ => return Err(End::Because(0x82)),
         }
+        sleep(wait).await;
         Ok(())
     }
 
-    async fn publish(self: &Arc<Self>, node: &Node, i: &Identity, p: m::Publish) -> Result<(), End> {
+    async fn publish(self: &Arc<Self>, node: &Node, i: &Identity, p: m::Publish, drop: bool) -> Result<(), End> {
         if p.qos > node.max_qos {
             return Err(End::Because(0x9B)); // MQTT 3.1.1 can't be told why
         }
@@ -260,7 +290,7 @@ impl Device {
             return Err(End::Because(0x9A));
         }
         if p.topic.starts_with(&i.up) && !p.topic.contains(['+', '#']) {
-            node.store_message(self, p).await;
+            node.store_message(self, p, drop).await;
             return Ok(());
         }
         node.count("up_refused", 1);

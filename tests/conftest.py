@@ -19,6 +19,13 @@ import tokens
 DB = os.environ["DB"]               # as the tables' owner. The gateway uses NODE_DB, with fewer rights
 ACCESS = Path(tempfile.mkdtemp())
 TOKEN = tokens.make(ACCESS)
+NO_LIMIT = "1e12, 1e12, 600, 1e15, 1e12, 1e12, 1e12, 1e15, 1e15, 1e12"
+
+# Most tests send as fast as they can. The limits as they are for real users are the kind `usual` here: tests/test_usual_limits.py.
+with psycopg.connect(DB) as c:
+    columns = "alarm_messages, alarm_bytes, alarm_s, alarm_day, slow_messages, slow_bytes, hold_s, hold_day, held_day, reconnects"
+    c.execute(f"INSERT INTO kind SELECT 'usual', {columns} FROM kind WHERE kind = 'default'")
+    c.execute(f"UPDATE kind SET ({columns}) = ({NO_LIMIT}) WHERE kind = 'default'")
 
 
 def wait_for(check, seconds=10, what="condition"):
@@ -150,3 +157,21 @@ def stored(db):
             "SELECT topic, payload FROM message WHERE client_id = %s ORDER BY id", (client,)).fetchall())
             and len(rows) >= n and rows, what=f"{n} messages of {client}")
     return count
+
+
+WIDE = {"alarm_messages": 1e12, "alarm_bytes": 1e12, "alarm_s": 600, "alarm_day": 1e15, "slow_messages": 1e12, "slow_bytes": 1e12,
+        "hold_s": 1e12, "hold_day": 1e15, "held_day": 1e15, "reconnects": 1e12}
+
+
+@pytest.fixture
+def device(qos1, db, name):
+    """device(limits, ...) makes a kind with these limits, and a released device of it. Returns its name."""
+    def make(limits, name=name):
+        kind = f"kind-{uuid.uuid4().hex[:8]}"
+        all_limits = WIDE | limits
+        db.execute(f"INSERT INTO kind (kind, {', '.join(all_limits)}) VALUES (%s{', %s' * len(all_limits)})", (kind, *all_limits.values()))
+        db.execute("INSERT INTO device_kind VALUES (%s, %s)", (name, kind))
+        db.execute("INSERT INTO released VALUES (%s) ON CONFLICT DO NOTHING", (name,))
+        time.sleep(2.3)                 # the nodes read the kinds every 2 s
+        return name
+    return make

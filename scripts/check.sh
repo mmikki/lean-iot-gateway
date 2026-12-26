@@ -91,7 +91,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; finish ;;
+    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; finish ;;
     esac
 done
 finish

@@ -4,8 +4,8 @@
 use crate::access::Access;
 use crate::codec::Publish;
 use crate::device::Device;
-use crate::limits;
-use crate::store::{Registered, Result, Store, until_done, why};
+use crate::limits::{self, Alarm, Limits, Meter, Sent};
+use crate::store::{Raised, Registered, Result, Store, until_done, why};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
@@ -35,6 +35,7 @@ pub struct Message {
     pub device: Arc<Device>,
     pub publish: Publish,
     pub at: SystemTime,
+    drop: bool,                 // a held device has sent too much even of what it may
     room: OwnedSemaphorePermit, // in the buffer, free again when the message is stored
 }
 
@@ -66,6 +67,9 @@ struct State {
     complained: Option<Instant>,      // when it last wrote that somebody had no token
     silent: HashMap<String, Instant>, // nodes that didn't answer, and until when to leave them alone
     stopping: bool,
+    kinds: HashMap<String, Arc<Limits>>,
+    meters: HashMap<String, Arc<Mutex<Meter>>>, // by client ID, also of those that are gone since today
+    alarms: Vec<Raised>,                        // not yet in the database
 }
 
 pub struct Settings {
@@ -90,6 +94,12 @@ pub struct Node {
     buffer_size: usize,
     wake_store: Notify,
     wake_directory: Notify,
+    wake_alarms: Notify,
+}
+
+/// Since 1970, UTC.
+fn today() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs() / 86400)
 }
 
 fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
@@ -100,15 +110,18 @@ impl Node {
     pub fn new(store: Store, settings: Settings) -> Node {
         let Settings { url, max_qos, buffer_size, tls, peers, access } = settings;
         let http = Client::builder(TokioExecutor::new()).build(peers);
-        let (state, wake_store, wake_directory) = Default::default();
+        let (state, wake_store, wake_directory, wake_alarms) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
         let id = Uuid::new_v4();
-        Node { id, store, url, max_qos, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory }
+        Node { id, store, url, max_qos, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory, wake_alarms }
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
+        self.state().kinds = self.store.kinds().await?;
         self.store.join(self.id, &self.url).await?;
         tokio::spawn(self.clone().storing());
+        tokio::spawn(self.clone().raising());
+        tokio::spawn(self.clone().watching());
         tokio::spawn(self.clone().directory());
         tokio::spawn(self.clone().heartbeat());
         tokio::spawn(self.clone().days());
@@ -190,7 +203,7 @@ impl Node {
 
     /// Waits while the buffer is full. The device's connection isn't read meanwhile, so the device has to wait too:
     /// a refusal would make it drop the message.
-    pub async fn store_message(&self, device: &Arc<Device>, mut publish: Publish) {
+    pub async fn store_message(&self, device: &Arc<Device>, mut publish: Publish, drop: bool) {
         let at = SystemTime::now();
         publish.payload = Bytes::copy_from_slice(&publish.payload); // or it keeps the whole block that it was read into
         let size = publish.topic.len() + publish.payload.len() + OVERHEAD;
@@ -201,7 +214,7 @@ impl Node {
                 self.buffer.clone().acquire_many_owned(size as u32).await.expect("never closed")
             }
         };
-        self.state().waiting.push_back(Message { device: device.clone(), publish, at, room });
+        self.state().waiting.push_back(Message { device: device.clone(), publish, at, drop, room });
         self.wake_store.notify_one();
     }
 
@@ -233,7 +246,7 @@ impl Node {
                 held.extend(doubtful.into_iter().filter(|&id| !released.contains(id)));
             }
             let allowed: Vec<&Message> =
-                batch.iter().filter(|m| !(held.contains(m.device.client_id()) && m.needs_release())).collect();
+                batch.iter().filter(|m| !(m.drop || held.contains(m.device.client_id()) && m.needs_release())).collect();
             if !allowed.is_empty() {
                 until_done!("storing", self.store.add_messages(&allowed));
             }
@@ -250,11 +263,89 @@ impl Node {
         }
     }
 
+    // Crazy devices: docs/limits.md
+
+    fn limits(&self, kind: Option<&String>) -> Option<Arc<Limits>> {
+        let s = self.state();
+        kind.and_then(|k| s.kinds.get(k)).or_else(|| s.kinds.get("default")).cloned()
+    }
+
+    /// How long not to read from it, and whether to drop this one.
+    pub fn sent(&self, d: &Device, size: usize, what: Sent, topic: &str) -> (Duration, bool) {
+        let (Some(meter), Some(limits)) = (d.meter.get(), d.limits()) else { return Default::default() };
+        let v = meter.lock().unwrap().sent(&limits, Instant::now(), today(), size, what);
+        if !v.wait.is_zero() {
+            self.count("up_slowed", 1);
+        }
+        self.raise(d, &limits, topic, v.alarms);
+        (v.wait, v.drop)
+    }
+
+    fn raise(&self, d: &Device, limits: &Limits, topic: &str, alarms: impl IntoIterator<Item = Alarm>) {
+        for alarm in alarms {
+            let (client, kind, topic) = (d.client_id().into(), limits.kind.clone(), topic.chars().take(200).collect());
+            self.state().alarms.push(Raised { client, kind, topic, alarm });
+            self.wake_alarms.notify_one();
+        }
+    }
+
+    async fn raising(self: Arc<Self>) {
+        loop {
+            let batch: Vec<Raised> = {
+                let mut s = self.state();
+                let n = s.alarms.len().min(200);
+                s.alarms.drain(..n).collect()
+            };
+            if batch.is_empty() {
+                self.wake_alarms.notified().await;
+                continue;
+            }
+            // Those that aren't open already. If the database is away, the devices stay slowed down.
+            let new = until_done!("raising alarms", self.store.raise(&batch));
+            for r in batch.iter().filter(|r| r.alarm.cause.holds()) {
+                let device = self.state().devices.get(&r.client).cloned();
+                if let Some(d) = device {
+                    d.set_released(false);
+                }
+            }
+            for i in new {
+                let Raised { client, kind, topic, alarm: Alarm { cause, seen, allowed } } = &batch[i];
+                let held = if cause.holds() { ", held" } else { "" };
+                eprintln!("alarm: {client} ({kind}): {}, {seen:.0} instead of {allowed:.0}, topic {topic:?}{held}", cause.name());
+                self.count("alarms", 1);
+                self.count("alarms_held", cause.holds() as usize);
+            }
+            self.watch().await;
+        }
+    }
+
+    /// What no single device shows.
+    async fn watch(&self) {
+        match self.store.watch().await {
+            Ok(new) => new.iter().for_each(|cause| {
+                eprintln!("ALARM for the whole fleet: {cause}");
+                self.count("alarms", 1);
+            }),
+            Err(e) => eprintln!("watching the fleet: {}", why(&*e)),
+        }
+    }
+
+    async fn watching(self: Arc<Self>) {
+        loop {
+            self.watch().await;
+            let today = today();
+            self.state().meters.retain(|_, m| Arc::strong_count(m) > 1 || m.lock().unwrap().day == today);
+            sleep(Duration::from_secs(60)).await;
+        }
+    }
+
     // Who is connected
 
     pub fn arrived(&self, d: &Arc<Device>) {
         let earlier = {
             let mut s = self.state();
+            let new = || Arc::new(Mutex::new(Meter::new(Instant::now(), today())));
+            let _ = d.meter.set(s.meters.entry(d.client_id().into()).or_insert_with(new).clone());
             s.epochs.insert(d.epoch, d.clone());
             s.arrivals.insert(d.client_id().into(), d.clone())
         };
@@ -297,7 +388,7 @@ impl Node {
 
     async fn register(self: &Arc<Self>, new: HashMap<String, Arc<Device>>) {
         let epochs: BTreeMap<String, Uuid> = new.iter().map(|(i, d)| (i.clone(), d.epoch)).collect();
-        let Registered { replaced, blocked, released } = until_done!("registering", self.store.register(self.id, &epochs));
+        let Registered { replaced, blocked, released, kinds } = until_done!("registering", self.store.register(self.id, &epochs));
         for (id, d) in new {
             if blocked.contains(&id) {
                 self.state().epochs.remove(&d.epoch); // it has no row
@@ -306,6 +397,11 @@ impl Node {
                 continue;
             }
             d.set_released(released.contains(&id));
+            if let (Some(limits), Some(meter)) = (self.limits(kinds.get(&id)), d.meter.get()) {
+                let alarm = meter.lock().unwrap().connected(&limits, Instant::now());
+                self.raise(&d, &limits, "", alarm);
+                d.set_limits(limits);
+            }
             let here = {
                 let mut s = self.state();
                 let here = s.epochs.contains_key(&d.epoch);
@@ -371,9 +467,13 @@ impl Node {
             self.close_all(0x8B);
             joined?;
         }
-        for (epoch, released) in self.store.released_on(self.id).await? {
-            if let Some(d) = self.state().epochs.get(&epoch) {
+        let kinds = self.store.kinds().await?;
+        self.state().kinds = kinds;
+        for (epoch, released, kind) in self.store.released_on(self.id).await? {
+            let device = self.state().epochs.get(&epoch).cloned();
+            if let (Some(d), Some(limits)) = (device, self.limits(kind.as_ref())) {
                 d.set_released(released);
+                d.set_limits(limits);
             }
         }
         for id in self.store.blocked_on(self.id).await? {

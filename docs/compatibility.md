@@ -70,7 +70,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | A5 | Release and hold apply to a connected device, on whichever node, without ending the connection. A release counts from the moment the back end has its answer, a hold within about 2 seconds | Must | Real client on one node. On another node: tested | C, A |
 | A6 | Released, it may use everything below its own `d2c/{serial}/` and `c2d/{serial}/`, and nothing else: refused with 0x87 | Must | Tested | C |
 | A7 | Shut out: refused at CONNACK (0x87). If connected, ended with 0x98, which the client doesn't take as a refusal (CONN-9) | Must | Real client. Ending the connection takes up to about 2 seconds | C, A |
-| A8 | Many devices held, released or shut out in batches, so that they don't all come back in the same second | Should | One at a time | C, A |
+| A8 | Many devices held, released or shut out in batches, so that they don't all come back in the same second | Should | Up to 1,000 in one call: tested. The caller chooses the groups and the time between them | C, A |
 | A9 | Revocation lists (CRL, OCSP) | No | Shutting out does the same, and can be undone. The cloud guide wants revocation only for stolen keys | |
 
 ## MQTT
@@ -106,7 +106,7 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}`. Let in again, it is limited until it is released | Must | Real client, but not letting it in again. That: tested | C |
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: ten rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
-| B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Totals only, for each node | C |
+| B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Devices that send too much or connect again and again: an alarm for each, tested ([how](limits.md)). Refused publishes: totals only, for each node | C |
 
 ## What the back end must do itself
 

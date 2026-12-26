@@ -107,6 +107,55 @@ CREATE TABLE IF NOT EXISTS blocked (
     at        timestamptz NOT NULL DEFAULT now()
 );
 
+-- How much a kind of device may send: docs/limits.md. A number that isn't about a day is for each second, and bytes are
+-- content, topic and 200 more for each message. The tables' owner changes them, and the nodes follow within seconds.
+CREATE TABLE IF NOT EXISTS kind (
+    kind           text PRIMARY KEY,
+    alarm_messages float8 NOT NULL DEFAULT 5     CHECK (alarm_messages > 0),    -- more than this during all of alarm_s: an alarm
+    alarm_bytes    float8 NOT NULL DEFAULT 16e3  CHECK (alarm_bytes > 0),
+    alarm_s        float8 NOT NULL DEFAULT 600   CHECK (alarm_s > 0),
+    alarm_day      float8 NOT NULL DEFAULT 50e6  CHECK (alarm_day > 0),         -- bytes in a day (UTC): an alarm
+    slow_messages  float8 NOT NULL DEFAULT 50    CHECK (slow_messages > 0),     -- the gateway takes no more than this
+    slow_bytes     float8 NOT NULL DEFAULT 128e3 CHECK (slow_bytes > 0),
+    hold_s         float8 NOT NULL DEFAULT 60    CHECK (hold_s > 0),            -- slowed down for so many seconds: held
+    hold_day       float8 NOT NULL DEFAULT 200e6 CHECK (hold_day > 0),          -- bytes in a day: held
+    held_day       float8 NOT NULL DEFAULT 5e6   CHECK (held_day > 0),          -- bytes in a day that a held device may still send
+    reconnects     float8 NOT NULL DEFAULT 30    CHECK (reconnects > 0)         -- so many connections within alarm_s: an alarm
+);
+INSERT INTO kind (kind) VALUES ('default') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS device_kind (        -- all others are of the kind `default`
+    client_id text PRIMARY KEY,
+    kind      text NOT NULL REFERENCES kind
+);
+
+-- When it is about more than one device. The tables' owner changes it.
+CREATE TABLE IF NOT EXISTS fleet (
+    one          boolean PRIMARY KEY DEFAULT true CHECK (one),
+    held         int    NOT NULL DEFAULT 20,    -- so many held by the gateway within an hour,
+    held_percent float8 NOT NULL DEFAULT 1,     -- and at least so many of those connected
+    growth       float8 NOT NULL DEFAULT 2,     -- today's messages take so many times the largest day before,
+    growth_bytes float8 NOT NULL DEFAULT 1e9    -- and at least this
+);
+INSERT INTO fleet DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+-- What somebody must look at. One for each device and cause, until it is closed.
+-- While one with `held` is open, its device can't be released.
+CREATE TABLE IF NOT EXISTS alarm (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at        timestamptz NOT NULL DEFAULT now(),
+    client_id text        NOT NULL,             -- empty: the whole fleet
+    kind      text        NOT NULL,
+    cause     text        NOT NULL,             -- docs/limits.md
+    held      boolean     NOT NULL,             -- the gateway has held the device for it
+    seen      float8      NOT NULL,
+    allowed   float8      NOT NULL,
+    topic     text        NOT NULL,             -- of the message that was too much
+    closed_at timestamptz,
+    closed_by text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alarm_open ON alarm (client_id, cause) WHERE closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS alarm_held ON alarm (at) WHERE held;
+
 -- Who released, held, shut out or let in which device. The caller is a service: it knows which person asked.
 CREATE TABLE IF NOT EXISTS decision (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -129,7 +178,10 @@ END $$;
 GRANT SELECT, INSERT ON message TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
 GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
+GRANT SELECT, INSERT, UPDATE (closed_at, closed_by) ON alarm TO lean_gateway;
+GRANT SELECT, INSERT, UPDATE, DELETE ON device_kind TO lean_gateway;
+GRANT SELECT ON kind, fleet TO lean_gateway;                    -- a node can't raise a limit
 GRANT INSERT ON decision TO lean_gateway;                       -- it can add to the record, not change or read it
 GRANT EXECUTE ON FUNCTION message_days() TO lean_gateway;
-GRANT SELECT ON inbox, retention, released, blocked TO lean_backend;    -- to change something, it asks the gateway
-GRANT SELECT ON decision TO lean_auditor;
+GRANT SELECT ON inbox, retention, released, blocked, alarm, kind, device_kind, fleet TO lean_backend;    -- to change something, it asks the gateway
+GRANT SELECT ON decision, alarm TO lean_auditor;

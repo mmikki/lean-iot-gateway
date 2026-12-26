@@ -28,6 +28,9 @@ CALLS = [       # every path and method there is, and the one right for it
     ("GET", "/stats", None, "observe"), ("GET", "/clients/x", None, "observe"), ("GET", "/messages/x", None, "read"),
     ("PUT", "/released/x", None, "release"), ("DELETE", "/released/x", None, "restrict"),
     ("PUT", "/blocked/x", None, "restrict"), ("DELETE", "/blocked/x", None, "release"),
+    ("POST", "/release", b"[]", "release"), ("POST", "/hold", b"[]", "restrict"), ("POST", "/shut-out", b"[]", "restrict"),
+    ("POST", "/let-in", b"[]", "release"), ("PUT", "/kind/x/default", None, "release"), ("GET", "/alarms", None, "observe"),
+    ("POST", "/alarms/close", b"[]", "release"),
     ("POST", "/publish", BODY, "command"), ("POST", "/internal/deliver", b"[]", "node"), ("POST", "/internal/taken-over", b"[]", "node"),
 ]
 TOPICS = {"register/ack": "register", "cfg/change": "configure", "config/x": "configure", "fw/1/A/0": "firmware", "maint": "maintain",
@@ -104,10 +107,13 @@ def test_each_decision_is_recorded(nodes, db, name):
     assert rows.fetchall() == [("release", "release"), ("restrict", "hold"), ("restrict", "shut out"), ("release", "let in")]
 
 
+READS = ["SELECT 1 FROM kind", "SELECT 1 FROM fleet", "SELECT 1 FROM device_kind"]
+
+
 @pytest.mark.parametrize("user, allowed", [
-    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM released", "SELECT message_days()"}),
-    ("service1", {"SELECT 1 FROM inbox", "SELECT 1 FROM released", "SELECT 1 FROM retention"}),
-    ("auditor1", {"SELECT 1 FROM decision"}),
+    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM released", "SELECT message_days()", *READS, "SELECT 1 FROM alarm"}),
+    ("service1", {"SELECT 1 FROM inbox", "SELECT 1 FROM released", "SELECT 1 FROM retention", *READS, "SELECT 1 FROM alarm"}),
+    ("auditor1", {"SELECT 1 FROM decision", "SELECT 1 FROM alarm"}),
 ])
 def test_what_a_database_user_may_not_do(nodes, user, allowed):
     with psycopg.connect(os.environ["NODE_DB"].replace("node1", user), autocommit=True) as c:
@@ -116,9 +122,12 @@ def test_what_a_database_user_may_not_do(nodes, user, allowed):
                       f"DROP TABLE {today}", f"DELETE FROM {today}", "TRUNCATE message", "SELECT 1 FROM message",
                       "SELECT 1 FROM released", "SELECT 1 FROM decision", "UPDATE decision SET caller = 'x'",
                       "DELETE FROM decision", "DELETE FROM message", "UPDATE message SET topic = 'x'", "DROP TABLE message",
-                      "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)"]
+                      "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)",
+                      *READS, "SELECT 1 FROM alarm", "UPDATE kind SET hold_s = 1e9", "UPDATE fleet SET held = 1", "DELETE FROM alarm",
+                      "UPDATE alarm SET held = false"]
         if user != "node1":
-            statements += ["INSERT INTO released VALUES ('x')", "DELETE FROM blocked", "UPDATE node SET url = 'x'", "SELECT 1 FROM node"]
+            statements += ["INSERT INTO released VALUES ('x')", "DELETE FROM blocked", "UPDATE node SET url = 'x'", "SELECT 1 FROM node",
+                           "UPDATE alarm SET closed_at = now()", "DELETE FROM device_kind"]
         for sql in statements:
             if sql in allowed:
                 c.execute(sql)

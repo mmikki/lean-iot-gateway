@@ -68,7 +68,30 @@ curl --cacert internal-ca.pem -H @header https://node1.internal:8080/stats     #
 | `401` | No token, or one that the gateway doesn't know |
 | `403` | The token lacks the right that the answer names. Of a batch, nothing was sent |
 
-## 4. Changing a token or a certificate
+## 4. How much devices may send
+
+[limits.md](limits.md) says what happens to a device that sends far too much. The numbers are in the table `kind`, and each has its meaning in
+[schema.sql](../schema.sql). Only the tables' owner can change them. The nodes follow within seconds:
+
+```sql
+UPDATE kind SET alarm_messages = 10 WHERE kind = 'default';                                         -- for all that have no other kind
+INSERT INTO kind (kind, alarm_messages, alarm_bytes, slow_messages, slow_bytes, alarm_day, hold_day)
+    VALUES ('machine-gateway', 60, 200e3, 200, 1e6, 1e9, 3e9);                                             -- the rest as in the beginning
+```
+
+| | Needs | |
+|---|---|---|
+| `PUT /kind/{client}/{kind}` | `release` | Gives a device another kind. `default` takes it away again |
+| `GET /alarms` | `observe` | The open alarms, at most 1,000, those for the whole fleet first |
+| `POST /alarms/close` with `[12, 13]` | `release` | Closes them. It releases nobody |
+| `POST /release`, `/let-in` with `["SN-1", "SN-2"]` | `release` | For many devices, at most 1,000. The answers, in their order, are `done` or `alarm`: it has one that must be closed first |
+| `POST /hold`, `/shut-out`, the same way | `restrict` | |
+
+**After an alarm with `held`:** find the cause, repair the device with settings, maintenance or new software, close its alarms, release it, and tell it `stored`.
+
+**Release many in groups,** with some time between them. Otherwise everything that they saved up comes at once.
+
+## 5. Changing a token or a certificate
 
 Nothing stops, and no device is disconnected. After each change of a file, send the gateway the signal `SIGHUP`. If the file has a mistake, the
 gateway keeps the old one and writes why to its log.

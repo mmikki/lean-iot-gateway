@@ -93,11 +93,50 @@ async fn client(State(node): App, Path(client): Path<String>) -> Result<Json<Val
 
 /// Release, hold, shut out or let in. The database keeps who did it.
 async fn decide(node: Arc<Node>, caller: Arc<Caller>, client: String, d: Decision) -> Result<Json<Value>, Failure> {
-    node.store.decide(&caller.name, &client, d).await.map_err(failed)?;
+    if node.store.decide(&caller.name, &[client], d).await.map_err(failed)? != [true] {
+        return Err((StatusCode::CONFLICT, "the gateway holds it: close its alarms first".into()));
+    }
     Ok(Json(match d {
         Decision::Release | Decision::Hold => json!({"released": d == Decision::Release}),
         Decision::ShutOut | Decision::LetIn => json!({"blocked": d == Decision::ShutOut}),
     }))
+}
+
+fn list<T: DeserializeOwned>(body: Bytes) -> Result<Vec<T>, Failure> {
+    let list: Vec<T> = parse(body)?;
+    if list.len() > 1000 { Err(bad("1000 at most")) } else { Ok(list) }
+}
+
+/// The same for many. An answer for each, in their order.
+async fn decide_many(node: Arc<Node>, caller: Arc<Caller>, body: Bytes, d: Decision) -> Result<Json<Vec<Value>>, Failure> {
+    let clients: Vec<String> = list(body)?;
+    if clients.iter().any(|c| c.is_empty() || c.contains(['/', '\0'])) {
+        return Err(bad("bad client"));
+    }
+    let done = node.store.decide(&caller.name, &clients, d).await.map_err(failed)?;
+    Ok(Json(done.into_iter().map(|done| json!(if done { "done" } else { "alarm" })).collect()))
+}
+
+async fn set_kind(
+    State(node): App,
+    Extension(caller): Who,
+    Path((client, kind)): Path<(String, String)>,
+) -> Result<Json<Value>, Failure> {
+    if !node.store.set_kind(&caller.name, &client, &kind).await.map_err(failed)? {
+        return Err((StatusCode::NOT_FOUND, "no such kind".into()));
+    }
+    Ok(Json(json!({"kind": kind})))
+}
+
+async fn alarms(State(node): App) -> Result<Json<Vec<Value>>, Failure> {
+    let rows = node.store.alarms(1000).await.map_err(failed)?;
+    rows.iter().map(|r| serde_json::from_str(r)).collect::<Result<_, _>>().map(Json).map_err(|e| failed(e.into()))
+}
+
+async fn close_alarms(State(node): App, Extension(caller): Who, body: Bytes) -> Result<Json<Vec<bool>>, Failure> {
+    let ids: Vec<i64> = list(body)?;
+    let closed = node.store.close_alarms(&caller.name, &ids).await.map_err(failed)?;
+    Ok(Json(ids.iter().map(|id| closed.contains(id)).collect()))
 }
 
 async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
@@ -138,6 +177,7 @@ async fn check(State((node, right)): State<(Arc<Node>, Option<Right>)>, mut requ
 pub fn api(node: Arc<Node>) -> Router {
     let with = |right| from_fn_with_state((node.clone(), Some(right)), check);
     let decision = |d| async move |State(n): App, Extension(who): Who, Path(c): Path<String>| decide(n, who, c, d).await;
+    let many = |d| async move |State(n): App, Extension(who): Who, body: Bytes| decide_many(n, who, body, d).await;
     let ready = async |State(node): App| if node.stopping() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     Router::new()
         // The right depends on each message's topic.
@@ -150,6 +190,13 @@ pub fn api(node: Arc<Node>) -> Router {
         .route("/released/{client}", delete(decision(Decision::Hold)).route_layer(with(Right::Restrict)))
         .route("/blocked/{client}", put(decision(Decision::ShutOut)).route_layer(with(Right::Restrict)))
         .route("/blocked/{client}", delete(decision(Decision::LetIn)).route_layer(with(Right::Release)))
+        .route("/release", post(many(Decision::Release)).route_layer(with(Right::Release)))
+        .route("/hold", post(many(Decision::Hold)).route_layer(with(Right::Restrict)))
+        .route("/shut-out", post(many(Decision::ShutOut)).route_layer(with(Right::Restrict)))
+        .route("/let-in", post(many(Decision::LetIn)).route_layer(with(Right::Release)))
+        .route("/kind/{client}/{kind}", put(set_kind).route_layer(with(Right::Release)))
+        .route("/alarms", get(alarms).route_layer(with(Right::Observe)))
+        .route("/alarms/close", post(close_alarms).route_layer(with(Right::Release)))
         .route("/internal/deliver", post(deliver).route_layer(with(Right::Node)))
         .route("/internal/taken-over", post(taken_over).route_layer(with(Right::Node)))
         .route("/ready", get(ready)) // for load balancers, which have no token

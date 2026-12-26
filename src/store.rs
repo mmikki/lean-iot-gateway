@@ -1,11 +1,13 @@
 //! PostgreSQL: the messages, and the directory of who is connected where.
 //! The tables are in schema.sql.
 
+use crate::limits::{Alarm, Limits};
 use crate::node::Message;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::binary_copy::BinaryCopyInWriter;
@@ -43,7 +45,20 @@ pub struct Registered {
     pub replaced: Vec<(String, Uuid)>, // the (URL, epoch) of every connection this replaces
     pub blocked: HashSet<String>,
     pub released: HashSet<String>,
+    pub kinds: HashMap<String, String>,
 }
+
+/// An alarm about one device.
+pub struct Raised {
+    pub client: String,
+    pub kind: String,
+    pub topic: String,
+    pub alarm: Alarm,
+}
+
+/// No two decisions about one device at the same time: a release must see the alarm that a node is just raising.
+/// In one order for everybody.
+const LOCK: &str = "SELECT count(pg_advisory_xact_lock(h)) FROM (SELECT DISTINCT hashtextextended(c, 0) AS h FROM unnest($1::text[]) AS c ORDER BY h)";
 
 /// In a transaction, and with a time limit.
 macro_rules! transaction {
@@ -197,6 +212,8 @@ impl Store {
             let blocked: HashSet<String> = rows.iter().map(|r| r.get(0)).collect();
             let rows = query(&t, "SELECT client_id FROM released WHERE client_id = ANY($1)", &[&all]).await?;
             let released = rows.iter().map(|r| r.get(0)).collect();
+            let rows = query(&t, "SELECT client_id, kind FROM device_kind WHERE client_id = ANY($1)", &[&all]).await?;
+            let kinds = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
             let (ids, epochs): (Vec<&str>, Vec<Uuid>) =
                 new.iter().filter(|(i, _)| !blocked.contains(*i)).map(|(i, e)| (i.as_str(), *e)).unzip();
             let old = query(
@@ -211,7 +228,7 @@ impl Store {
                 &[&node, &ids, &epochs],
             )
             .await?;
-            Registered { replaced: old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked, released }
+            Registered { replaced: old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked, released, kinds }
         })
     }
 
@@ -252,29 +269,140 @@ impl Store {
         Ok(alive)
     }
 
-    /// With the record of who decided it, or not at all.
-    pub async fn decide(&self, caller: &str, client: &str, d: Decision) -> Result<()> {
+    /// With the record of who decided it, or not at all. False for each that can't be released: an alarm is open.
+    pub async fn decide(&self, caller: &str, clients: &[String], d: Decision) -> Result<Vec<bool>> {
         // Whoever is shut out comes back limited: letting in and releasing are two decisions.
         let (what, statements): (_, &[&str]) = match d {
-            Decision::Release => ("release", &["INSERT INTO released (client_id) VALUES ($1) ON CONFLICT DO NOTHING"]),
-            Decision::Hold => ("hold", &["DELETE FROM released WHERE client_id = $1"]),
+            Decision::Release => {
+                ("release", &["INSERT INTO released (client_id) SELECT DISTINCT unnest($1::text[]) ON CONFLICT DO NOTHING"])
+            }
+            Decision::Hold => ("hold", &["DELETE FROM released WHERE client_id = ANY($1)"]),
             Decision::ShutOut => (
                 "shut out",
                 &[
-                    "INSERT INTO blocked (client_id) VALUES ($1) ON CONFLICT DO NOTHING",
-                    "DELETE FROM released WHERE client_id = $1",
+                    "INSERT INTO blocked (client_id) SELECT DISTINCT unnest($1::text[]) ON CONFLICT DO NOTHING",
+                    "DELETE FROM released WHERE client_id = ANY($1)",
                 ],
             ),
             Decision::LetIn => {
-                ("let in", &["DELETE FROM blocked WHERE client_id = $1", "DELETE FROM released WHERE client_id = $1"])
+                ("let in", &["DELETE FROM blocked WHERE client_id = ANY($1)", "DELETE FROM released WHERE client_id = ANY($1)"])
             }
         };
         transaction!(self, |t| {
-            for sql in statements {
-                query(&t, sql, &[&client]).await?;
+            query(&t, LOCK, &[&clients]).await?;
+            let mut no = HashSet::new();
+            if d == Decision::Release {
+                let sql = "SELECT client_id FROM alarm WHERE client_id = ANY($1) AND held AND closed_at IS NULL";
+                no.extend(query(&t, sql, &[&clients]).await?.iter().map(|r| r.get::<_, String>(0)));
             }
-            query(&t, "INSERT INTO decision (caller, what, client_id) VALUES ($1, $2, $3)", &[&caller, &what, &client]).await?;
+            let yes: Vec<&String> = clients.iter().filter(|c| !no.contains(*c)).collect();
+            for sql in statements {
+                query(&t, sql, &[&yes]).await?;
+            }
+            query(
+                &t,
+                "INSERT INTO decision (caller, what, client_id) SELECT $1, $2, unnest($3::text[])",
+                &[&caller, &what, &yes],
+            )
+            .await?;
+            clients.iter().map(|c| !no.contains(c)).collect()
         })
+    }
+
+    pub async fn kinds(&self) -> Result<HashMap<String, Arc<Limits>>> {
+        let sql = "SELECT kind, alarm_messages, alarm_bytes, alarm_s, alarm_day, slow_messages, slow_bytes, hold_s, hold_day,
+            held_day, reconnects FROM kind";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[]).await?)?;
+        let limits = |r: &Row| Limits {
+            kind: r.get(0),
+            alarm_messages: r.get(1),
+            alarm_bytes: r.get(2),
+            alarm_s: r.get(3),
+            alarm_day: r.get(4),
+            slow_messages: r.get(5),
+            slow_bytes: r.get(6),
+            hold_s: r.get(7),
+            hold_day: r.get(8),
+            held_day: r.get(9),
+            reconnects: r.get(10),
+        };
+        Ok(rows.iter().map(|r| (r.get(0), Arc::new(limits(r)))).collect())
+    }
+
+    /// False if there is no such kind. Recorded, as it may allow a device more.
+    pub async fn set_kind(&self, caller: &str, client: &str, kind: &str) -> Result<bool> {
+        transaction!(self, |t| {
+            let sql = "INSERT INTO device_kind (client_id, kind) SELECT $1, kind FROM kind WHERE kind = $2
+                ON CONFLICT (client_id) DO UPDATE SET kind = excluded.kind RETURNING 1";
+            let known = !query(&t, sql, &[&client, &kind]).await?.is_empty();
+            if known {
+                let sql = "INSERT INTO decision (caller, what, client_id) VALUES ($1, 'kind ' || $2::text, $3)";
+                query(&t, sql, &[&caller, &kind, &client]).await?;
+            }
+            known
+        })
+    }
+
+    /// Holds the devices whose alarms say so, in the same transaction: no hold without its alarm.
+    /// Returns which alarms are new. The others are open already.
+    pub async fn raise(&self, alarms: &[Raised]) -> Result<Vec<usize>> {
+        let clients: Vec<&str> = alarms.iter().map(|a| a.client.as_str()).collect();
+        let crazy: Vec<&str> = alarms.iter().filter(|a| a.alarm.cause.holds()).map(|a| a.client.as_str()).collect();
+        transaction!(self, |t| {
+            query(&t, LOCK, &[&clients]).await?;
+            query(&t, "DELETE FROM released WHERE client_id = ANY($1)", &[&crazy]).await?;
+            let mut new = Vec::new();
+            for (i, a) in alarms.iter().enumerate() {
+                let (cause, held) = (a.alarm.cause.name(), a.alarm.cause.holds());
+                let sql = "WITH new AS (INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING client_id, cause, held),
+                    done AS (INSERT INTO decision (caller, what, client_id) SELECT '(gateway)', 'hold: ' || cause, client_id FROM new WHERE held)
+                    SELECT 1 FROM new";
+                let args: Args = &[&a.client, &a.kind, &cause, &held, &a.alarm.seen, &a.alarm.allowed, &a.topic];
+                if !query(&t, sql, args).await?.is_empty() {
+                    new.push(i);
+                }
+            }
+            new
+        })
+    }
+
+    /// Alarms about the whole fleet: returns the new ones.
+    pub async fn watch(&self) -> Result<Vec<String>> {
+        // Closed, the first counts again from zero, and the second is over for the day.
+        let sql = "WITH f AS (SELECT * FROM fleet),
+            crazy AS (SELECT count(DISTINCT client_id)::float8 AS n FROM alarm WHERE held AND at > now() - interval '1 hour'
+                AND at > coalesce((SELECT max(closed_at) FROM alarm WHERE client_id = '' AND cause = 'fleet'), '-infinity')),
+            most AS (SELECT greatest(held, held_percent / 100 * (SELECT count(*) FROM session)) AS n FROM f),
+            part AS (SELECT to_date(right(relname, 8), 'YYYYMMDD') = (now() AT TIME ZONE 'UTC')::date AS today,
+                pg_total_relation_size(c.oid)::float8 AS size
+                FROM pg_inherits JOIN pg_class c ON c.oid = inhrelid WHERE inhparent = 'message'::regclass
+                AND to_date(right(relname, 8), 'YYYYMMDD') <= (now() AT TIME ZONE 'UTC')::date),
+            size AS (SELECT max(size) FILTER (WHERE today) AS today, max(size) FILTER (WHERE NOT today) AS before FROM part),
+            problem AS (SELECT 'fleet' AS cause, crazy.n AS seen, most.n AS allowed FROM crazy, most WHERE crazy.n >= most.n
+                UNION ALL SELECT 'growth', today, greatest(before * growth, growth_bytes) FROM size, f
+                WHERE today > greatest(before * growth, growth_bytes) AND before IS NOT NULL AND NOT EXISTS (SELECT 1 FROM alarm
+                    WHERE client_id = '' AND cause = 'growth' AND at >= date_trunc('day', now(), 'UTC')))
+            INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic) SELECT '', '', cause, false, seen, allowed, ''
+            FROM problem ON CONFLICT DO NOTHING RETURNING cause";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// The open alarms, as JSON: those for the whole fleet first, then the newest.
+    pub async fn alarms(&self, limit: i64) -> Result<Vec<String>> {
+        let sql = "SELECT json_build_object('id', id, 'at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+            'client', nullif(client_id, ''), 'kind', nullif(kind, ''), 'cause', cause, 'held', held, 'seen', seen, 'allowed', allowed,
+            'topic', nullif(topic, ''))::text FROM alarm WHERE closed_at IS NULL ORDER BY client_id = '' DESC, id DESC LIMIT $1";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&limit]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Returns those that were open. It doesn't release anybody.
+    pub async fn close_alarms(&self, caller: &str, ids: &[i64]) -> Result<HashSet<i64>> {
+        let sql = "UPDATE alarm SET closed_at = now(), closed_by = $1 WHERE id = ANY($2) AND closed_at IS NULL RETURNING id";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&caller, &ids]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     /// Those of these clients that are released.
@@ -284,12 +412,12 @@ impl Store {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    /// Every connection of this node, and whether its device is released.
-    pub async fn released_on(&self, node: Uuid) -> Result<Vec<(Uuid, bool)>> {
-        let sql =
-            "SELECT epoch, released.client_id IS NOT NULL FROM session LEFT JOIN released USING (client_id) WHERE node_id = $1";
+    /// Every connection of this node, whether its device is released, and its kind.
+    pub async fn released_on(&self, node: Uuid) -> Result<Vec<(Uuid, bool, Option<String>)>> {
+        let sql = "SELECT epoch, released.client_id IS NOT NULL, kind FROM session LEFT JOIN released USING (client_id)
+            LEFT JOIN device_kind USING (client_id) WHERE node_id = $1";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&node]).await?)?;
-        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
     }
 
     pub async fn blocked_on(&self, node: Uuid) -> Result<Vec<String>> {
