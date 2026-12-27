@@ -35,6 +35,7 @@ device ──────────────────────>  gate
 people. It also says what is missing. [docs/messages.md](docs/messages.md) says how services read what the devices sent, and
 [docs/running.md](docs/running.md) how to set it up: database users, certificates and tokens.
 [docs/limits.md](docs/limits.md) says what happens when a device goes crazy and sends without end.
+[docs/health.md](docs/health.md) is the design of the report in which a device tells how it is, with its modem, and why it was decided so.
 
 ## Checking it
 

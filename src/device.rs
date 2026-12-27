@@ -252,6 +252,7 @@ impl Device {
             let p = m::read_publish(first & 15, body, i.version)?;
             let what = match p.topic.strip_prefix(&i.up).unwrap_or_default() {
                 "fw/get" => Sent::Firmware,
+                "health" => Sent::Health,
                 topic if may_send(topic) => Sent::Control,
                 _ => Sent::Other,
             };

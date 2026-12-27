@@ -1,6 +1,6 @@
 # When a device goes crazy
 
-The gateway's part, layers 2 to 5, is built and tested. Layer 1, the device's own report, isn't. It is S11 in [security.md](security.md#what-is-built-and-what-isnt).
+The gateway's part is built and tested. The device's own part of layer 1 isn't. It is S11 in [security.md](security.md#what-is-built-and-what-isnt).
 
 ## Why
 
@@ -13,7 +13,7 @@ No single defence is enough. The device's own report may be missing or wrong, ju
 
 | | Layer | What it does | Where |
 |---|---|---|---|
-| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself. **Not built** | Device |
+| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself. **The device's part isn't built** | Device |
 | **2** | **Slow down** | However fast a device sends, the gateway takes only so much. Protects the others from the first second | Gateway |
 | **3** | **Alarm** | The device is clearly out of bounds. It goes on working, and somebody looks at it | Gateway |
 | **4** | **Hold, and alarm** | The device is far beyond anything expected. The gateway holds it at once, by itself | Gateway |
@@ -22,21 +22,15 @@ No single defence is enough. The device's own report may be missing or wrong, ju
 
 Layers 2 to 5 use only what the gateway itself sees. They work also when the device lies or says nothing.
 
-### 1. The device watches itself: not built
+### 1. The device watches itself
 
-The device would send a small report to `d2c/{serial}/health`, for example every 15 minutes and after each start:
+The device sends a small report to `d2c/{serial}/health` every hour, and at once when a problem begins or ends. [health.md](health.md) has its contents, its cost and the reasons. **The device's part isn't built yet.**
 
-| | From |
-|---|---|
-| Messages published and received, connections, failed connections, time connected, the longest step | Already counted by lean-c-iot-client: `iotc_stats()` |
-| Messages it *expected* to publish, and those it couldn't | The application |
-| Time since the start, why it started, free memory, version of the software | The application |
-
-- **Expected against real** shows a fault long before it is an emergency, also the opposite one: a device that has gone quiet.
-- **A held device must be able to send it,** or operations are blind just when they need it. Today a held device may send only `register`, `cfg/...` and `fw/get`. So `health`
-  is a **change to the contract** ([A2](compatibility.md#what-a-device-may-do)), and to lean-c-iot-client's cloud guide with its policies.
-- The client could also limit itself, so that a loop in the application gets an error instead of a connection full of messages. Today only its forwarder does that. A
-  suggestion for the client's project.
+- **Work expected against work done** shows a fault long before it is an emergency. Far too much is a device going crazy. Far too little is one that has gone quiet, which no limit finds.
+- **The gateway accepts it from every device, also from a held one:** operations would be blind just when they need it. It stores it like any message and doesn't read it. Monitoring does
+  ([how](messages.md#only-the-health-reports)), and must not believe it blindly: the device may be broken or hostile.
+- **It is no way around a hold.** A held device can send 5 MB of it in a day, counted apart from what else it may send. So a flood of registrations can't silence it.
+- The client could also limit itself, so that a loop in the application gets an error instead of a connection full of messages. Today only its forwarder does that.
 
 ### 2 to 4. What the gateway does
 
@@ -90,7 +84,7 @@ It can't know how large the disk is: watch that as well.
 | `reconnects` | It connects again and again | |
 | `flood` | Slowed down, and it doesn't stop | Yes |
 | `day_flood` | Far too much in a day | Yes |
-| `held_flood` | Held, and it floods what a held device may send | It was already |
+| `held_flood` | Held, and it floods what a held device may send, its health included | It was already |
 | `fleet` | Many devices held within an hour | |
 | `growth` | The messages take much more space than on any day before | |
 
@@ -120,9 +114,8 @@ It can't know how large the disk is: watch that as well.
 
 ## What is next
 
-1. **Contract:** `health`, also when held. In this repository first, then as a suggestion to lean-c-iot-client.
-2. **Device:** the report in the reference application, and the client's own limit. In lean-c-iot-client.
-3. **Firmware questions** are still stored ([B6](compatibility.md#the-back-ends-interface)): that is how the service that answers them learns of them. It needs another way first.
+1. **lean-c-iot-client:** [the report](health.md#11-what-is-next), with `health` in its cloud guide and in the policies for AWS IoT Core and Mosquitto; and a limit of its own.
+2. **Firmware questions** are still stored ([B6](compatibility.md#the-back-ends-interface)): that is how the service that answers them learns of them. It needs another way first.
 
 ## Decided
 

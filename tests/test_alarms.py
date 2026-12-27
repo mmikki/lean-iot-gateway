@@ -59,7 +59,7 @@ def test_out_of_bounds_is_an_alarm_and_no_hold(qos1, db, device):
     assert is_released(db, name) and qos1.publish((name, "cmd", "x")) == ["sent"]
 
 
-@pytest.mark.parametrize("topic", ["register", "cfg/state", "fw/get"])
+@pytest.mark.parametrize("topic", ["register", "cfg/state", "fw/get", "health"])
 def test_a_held_device_cannot_flood_what_it_may_send(qos1, db, device, topic):
     name = device({"held_day": 5_000})
     qos1.call("DELETE", f"/released/{name}")
@@ -70,6 +70,10 @@ def test_a_held_device_cannot_flood_what_it_may_send(qos1, db, device, topic):
     assert count(db, name) in (4, 5)
     wait_for(lambda: causes(qos1, name) == ["held_flood"], what="alarm")
     assert qos1.publish((name, "maint", "x")) == ["sent"]           # still in reach
+    assert d.read()[0] == m.PUBLISH
+    if topic != "health":                                           # and it can still say how it is
+        d.publish(f"d2c/{name}/health", b"{}", 1, 11)
+        assert d.read() == (m.PUBACK, 0, b"\0\x0b") and count(db, name, "%/health") == 1
 
 
 def test_connecting_again_and_again(qos1, db, device):

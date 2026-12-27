@@ -64,7 +64,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | | The client needs | Need | Today | Test |
 |---|---|---|---|---|
 | A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested | C |
-| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...` and `fw/get` below `d2c/{serial}/`. Anything else is acknowledged, dropped and counted, not refused ([why](#decided)) | Must | Real client for the first two. The rest: tested | U, C, A |
+| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...`, `fw/get` and `health` below `d2c/{serial}/`. `health` is [this project's addition](#decided). Anything else is acknowledged, dropped and counted, not refused ([why](#decided)) | Must | Real client for the first two. The rest: tested | U, C, A |
 | A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message isn't sent, and its sender is told `held` | Must | Real client: the registration's answer, and `held`. The rest: tested | U, C, A |
 | A4 | It may subscribe to everything below `c2d/{serial}/` in both states, so its release needs no new subscription | Must | Real client | C |
 | A5 | Release and hold apply to a connected device, on whichever node, without ending the connection. A release counts from the moment the back end has its answer, a hold within about 2 seconds | Must | Real client on one node. On another node: tested | C, A |
@@ -142,6 +142,9 @@ latest code. A new client release moves the pin together with this page.
   connection breaks is sent again *before* the new registration, when the device may already be held. Refusing it (0x87) could make the
   client wait for minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
+- **A limited device may also publish `health`** (26 December 2026), [a report on how it is](health.md). The client's cloud guide doesn't
+  have it yet. Nothing breaks without it: a client that never sends it works as before. But with a broker set up by the guide, a held device's report would be refused.
+  So the client shouldn't send it while held before its guide has it.
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
 - **The gateway ends the TLS itself** (26 December 2026). Behind a load balancer that ends it, the identity came in a header with the common name,

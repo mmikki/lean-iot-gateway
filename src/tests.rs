@@ -57,6 +57,9 @@ fn a_limited_device() {
         ("config/x", false, false),
         ("maint", false, true),
         ("maint/x", false, false),
+        ("health", true, false),
+        ("health/x", false, false),
+        ("healthy", false, false),
         ("fw/get", true, true),
         ("fw/x", false, true),
         ("fw/get/x", false, true),
@@ -152,6 +155,23 @@ fn a_crazy_device_is_held_in_a_minute() {
         again.send(stored, 0.0, size, Sent::Other);
         assert_eq!(again.causes(), [Cause::Flood], "{size}: it could store more than {stored}");
     }
+}
+
+/// Whatever else a held device floods, its report still counts. But it can't be used for another flood.
+#[test]
+fn a_held_device_says_how_it_is() {
+    let mut d = Sender::new();
+    d.limits.alarm_messages = 1e9; // that alarm isn't the point here
+    d.meter.set_released(false);
+    d.send(5_010, 0.1, 800, Sent::Control); // 1,000 bytes each
+    assert_eq!((d.dropped, d.causes()), (10, vec![Cause::HeldFlood]));
+    d.send(5_000, 0.1, 800, Sent::Health);
+    assert_eq!(d.dropped, 10);
+    d.send(10, 0.1, 800, Sent::Health);
+    assert_eq!((d.dropped, d.causes()), (20, vec![Cause::HeldFlood])); // one alarm is enough
+    d.day += 1;
+    d.send(5_010, 0.1, 800, Sent::Health);
+    assert_eq!((d.dropped, d.causes()), (30, vec![Cause::HeldFlood; 2]));
 }
 
 /// Breaking the connection, or a moment's rest, doesn't help it. A real rest does.

@@ -6,8 +6,8 @@ import mqtt as m
 import pytest
 from conftest import Raw, wait_for
 
-UP = ["register", "cfg/state", "cfg/audit", "fw/get"]
-UP_NOT = ["telemetry", "reply", "", "register/x", "registers", "cfg", "config/x", "fw/got", "fw/get/x", "maint", "x/register"]
+UP = ["register", "cfg/state", "cfg/audit", "fw/get", "health"]
+UP_NOT = ["telemetry", "reply", "", "register/x", "registers", "cfg", "config/x", "fw/got", "fw/get/x", "maint", "x/register", "health/x", "healthy"]
 DOWN = ["register/ack", "cfg/change", "cfg/state/ack", "maint", "fw/piece/1"]
 DOWN_NOT = ["cmd", "register", "register/ack/x", "cfg", "config/x", "maint/x", "fw", "x/maint"]
 

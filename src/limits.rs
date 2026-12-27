@@ -1,12 +1,12 @@
 //! What a device may do before the back end has released it: register, and take its configuration, its
-//! maintenance and its firmware. The same as in lean-c-iot-client's cloud guide, section 2.
+//! maintenance and its firmware, as in lean-c-iot-client's cloud guide, section 2. And report how it is.
 //! And how much any device may send: docs/limits.md.
 
 use std::time::{Duration, Instant};
 
 /// Below d2c/{serial}/.
 pub fn may_send(topic: &str) -> bool {
-    topic == "register" || topic == "fw/get" || topic.starts_with("cfg/")
+    topic == "register" || topic == "health" || topic == "fw/get" || topic.starts_with("cfg/")
 }
 
 /// Below c2d/{serial}/.
@@ -69,6 +69,7 @@ pub struct Alarm {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sent {
     Firmware, // a question for a piece of it: many a second are normal
+    Health,   // how it is. Counted apart, so that no other flood of a held device can silence it
     Control,  // what else a held device may send
     Other,
 }
@@ -94,8 +95,8 @@ pub struct Meter {
     connects: (Instant, f64),
     pub day: u64,
     today: f64,
-    held_today: f64,
-    raised: Vec<Cause>, // today, of those about a day
+    held_today: [f64; 2], // the second: its health
+    raised: Vec<Cause>,   // today, of those about a day
     limited: bool,
 }
 
@@ -111,7 +112,7 @@ impl Meter {
             connects: (now, 0.0),
             day,
             today: 0.0,
-            held_today: 0.0,
+            held_today: [0.0; 2],
             raised: Vec::new(),
             limited: false,
         }
@@ -175,17 +176,20 @@ impl Meter {
         }
 
         if day != self.day {
-            (self.day, self.today, self.held_today) = (day, 0.0, 0.0);
+            (self.day, self.today, self.held_today) = (day, 0.0, [0.0; 2]);
             self.raised.clear();
         }
         self.today += size;
         if self.limited && what != Sent::Other {
-            self.held_today += size;
-            v.drop = self.held_today > l.held_day;
+            let held = &mut self.held_today[(what == Sent::Health) as usize];
+            *held += size;
+            v.drop = *held > l.held_day;
         }
-        for (cause, seen, allowed) in
-            [(Day, self.today, l.alarm_day), (DayFlood, self.today, l.hold_day), (HeldFlood, self.held_today, l.held_day)]
-        {
+        for (cause, seen, allowed) in [
+            (Day, self.today, l.alarm_day),
+            (DayFlood, self.today, l.hold_day),
+            (HeldFlood, self.held_today[0].max(self.held_today[1]), l.held_day),
+        ] {
             if seen > allowed && !self.raised.contains(&cause) {
                 self.raised.push(cause);
                 v.alarms.push(Alarm { cause, seen, allowed });

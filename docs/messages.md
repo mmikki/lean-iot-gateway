@@ -42,6 +42,18 @@ Messages are kept for whole days: 7, and today. A service that comes back after 
 SELECT (lost_txid, lost_id) > ($1::xid8, $2) AS missed FROM retention;
 ```
 
+## Only the health reports
+
+Monitoring needs [the devices' reports](health.md), and nothing else that they send. So give it a view of its own, not the role `lean_backend`:
+
+```sql
+CREATE VIEW health AS SELECT * FROM inbox WHERE topic LIKE 'd2c/%/health';
+CREATE ROLE monitoring LOGIN PASSWORD '...';
+GRANT SELECT ON health, alarm, kind, device_kind, retention TO monitoring;
+```
+
+The payload may be anything, so check it before use. A device that is connected but has sent no report for two hours and a keep-alive is worth a look too.
+
 ## What to know about the database
 
 - **A long transaction that writes, anywhere on the same database server, holds back all readers.** Nothing is lost, but nothing new is seen until it ends.
