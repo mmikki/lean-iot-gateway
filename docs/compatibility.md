@@ -1,17 +1,17 @@
 # What lean-c-iot-client needs from this gateway
 
-**A draft, of 26 December 2026,** for client **0.6.0**. It lists what the client needs from a server, what the
+**A draft, of 28 December 2026,** for client **0.7.0**. It lists what the client needs from a server, what the
 gateway does today, and which test must prove it. The gateway began as the proof of concept's
 (`mqtt-server-poc`, commit `cf1cd0a`, which isn't public), unchanged.
 
-**Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-guide.md),
-[requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/requirements.md) (names such as CONN-9),
-[interoperability notes](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-interop.md) and its code. If they
+**Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md),
+[requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/requirements.md) (names such as CONN-9),
+[interoperability notes](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-interop.md) and its code. If they
 disagree with this page, they are right.
 
 ## In short
 
-**The basics work.** The real client 0.6.0 registered with the Rust gateway over TLS 1.3, sent its first configuration
+**The basics work.** The real client registered with the Rust gateway over TLS 1.3, sent its first configuration
 report, answered a command, and backed off as it should when it was blocked and when its certificate was refused.
 
 **No big gap is left that we know of.** The tables below have the smaller ones, and what was never tried.
@@ -33,7 +33,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 
 | Today | What is known about the gateway |
 |---|---|
-| **Real client** | Seen with the real client 0.6.0 on 26 December 2026 |
+| **Real client** | Seen with the real client: with 0.7.0 on 28 December 2026 in the scenarios of `scripts/check.sh`, and what they leave out, such as a refused certificate, with 0.6.0 two days before |
 | **Tested** | It has an automatic test, with another client |
 | **In code** | The code does it, or should. No test |
 | **Partly**, **missing** | As it says |
@@ -64,7 +64,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | | The client needs | Need | Today | Test |
 |---|---|---|---|---|
 | A1 | The client ID must be the certificate's identity, or the connection is refused (0x87) | Must | Tested | C |
-| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...`, `fw/get` and `health` below `d2c/{serial}/`. `health` is [newer than client 0.6.0](#decided). Anything else is acknowledged, dropped and counted, not refused ([why](#decided)) | Must | Real client for the first two. The rest: tested | U, C, A |
+| A2 | **A device is limited until released** (CLOUD-7). Limited, it may publish only `register`, `cfg/...`, `fw/get` and `health` below `d2c/{serial}/`. `health` is [new in client 0.7.0](#decided). Anything else is acknowledged, dropped and counted, not refused ([why](#decided)) | Must | Real client. That anything else is dropped: tested | U, C, A |
 | A3 | A limited device receives only `register/ack`, `cfg/...`, `maint` and `fw/...` below `c2d/{serial}/`. Another message isn't sent, and its sender is told `held` | Must | Real client: the registration's answer, and `held`. The rest: tested | U, C, A |
 | A4 | It may subscribe to everything below `c2d/{serial}/` in both states, so its release needs no new subscription | Must | Real client | C |
 | A5 | Release and hold apply to a connected device, on whichever node, without ending the connection. A release counts from the moment the back end has its answer, a hold within about 2 seconds | Must | Real client on one node. On another node: tested | C, A |
@@ -121,7 +121,7 @@ a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-clo
 
 ## The first milestone's test
 
-**Passed on 26 December 2026,** with client 0.6.0: [tests/milestone.py](../tests/milestone.py), run by `scripts/check.sh real-client`. In step 6 the device is
+**Passed on 26 December 2026** with client 0.6.0, and on 28 December with 0.7.0: [tests/milestone.py](../tests/milestone.py), run by `scripts/check.sh real-client`. In step 6 the device is
 turned off and on, instead of waiting for those minutes.
 
 One run with the real client, on two gateway nodes, with certificates whose common name and serial number **differ**:
@@ -133,8 +133,8 @@ One run with the real client, on two gateway nodes, with certificates whose comm
 5. It is held again while connected, and stops at once. Then it is shut out, and waits minutes before it tries again.
 6. It is let in again, limited. It is released, and works.
 
-Every "must" above has its own test besides. The versions are pinned: every change is tested with client 0.6.0, and once a week with its
-latest code. A new client release moves the pin together with this page.
+Every "must" above has its own test besides. The client's version is pinned in `scripts/check.sh`, by its commit. A new client
+release moves the pin together with this page. Testing with its latest code every week is still to be built.
 
 ## Decided
 
@@ -143,8 +143,8 @@ latest code. A new client release moves the pin together with this page.
   client wait for minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them. The
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
 - **A limited device may also publish `health`** (26 December 2026), [a report on how it is](health.md). It was this project's addition. The client's
-  [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/cloud-guide.md) allows it since 27 December, but no release has that yet: 0.6.0, which this page is for, neither sends the report nor has it in its guide.
-  With a broker set up by the guide of 0.6.0, a newer client's report would be refused while it is held. This gateway takes it, [tested with the client's code of 28 December](health.md#11-what-is-next).
+  [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md) allows it since release 0.7.0, which also sends the report.
+  With a broker set up by the guide of 0.6.0, that report is refused while the device is held. This gateway takes it, [tested with the real client](health.md#11-what-is-next).
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
 - **The gateway ends the TLS itself** (26 December 2026). Behind a load balancer that ends it, the identity came in a header with the common name,

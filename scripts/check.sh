@@ -5,15 +5,12 @@
 #   scripts/check.sh STEP...   lint unit component vulnerabilities real-client health firmware
 # Each part's output is in build/check/PART.log. Never run two at once: they use the same names.
 # FILES="tests/test_tls.py": only these files of the step component.
-# real-client needs the device image of lean-iot-cloud-demo: `./demo.sh up` there builds it.
-# health and firmware need that repository beside this one: they build their devices with a newer client than the
-# other steps, whose release has no health report.
+# real-client, health and firmware need lean-iot-cloud-demo beside this repository: they build their devices from its files.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
-device=localhost/lean-iot-cloud-demo-device:dev
-client=f8c0fb5b275c74ea733227f82cead6346529198e21bf35745639ee9d3d02838a   # lean-c-iot-client, for the steps health and firmware
-newer=localhost/lean-iot-gateway-device:${client:0:7}
+client=67135fb56f0745d9168b3c423f22b77f430cc504c32d8550cb9bc23499108377   # lean-c-iot-client 0.7.0. docs/compatibility.md is for this one
+device=$image-device:${client:0:7}
 postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 log=build/check; mkdir -p $log build/client
@@ -54,11 +51,11 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     local script="tests/real_client.py $1" own_nodes=
     case $1 in
     milestone) script=tests/milestone.py own_nodes=yes ;;
-    held | trouble) script="tests/health.py $1" own_nodes=yes device=$newer ;;
+    held | trouble) script="tests/health.py $1" own_nodes=yes ;;
     esac
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
-    podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device sh -c 'cd /usr/local/lib/demo &&
+    podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" "$device-linux" sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' || return 1
     local share=; [ "$1" != milestone ] || share=--share=net,ipc,uts,pid        # it stops the database's processes, and the device's
     pod_up --add-host emqx:127.0.0.1 $share || return 1       # the name in the server's certificate
@@ -67,7 +64,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
         -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
-    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" $device \
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-linux" \
         sh -c 'ln -s /out/devices /devices
             options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
             case $SCENARIO in
@@ -82,33 +79,31 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     return $result
 }
 
-firmware-images() {   # the reference firmware's: who builds and signs it, and the emulated boards
-    podman build -q --target linux --build-arg "LEAN_REF=$client" -t "$newer" ../lean-iot-cloud-demo/device &&
-        podman build -q --target maker --build-arg "LEAN_REF=$client" -t "$newer-maker" ../lean-iot-cloud-demo/device &&
-        podman build -q --target boards --build-arg "LEAN_REF=$client" -t "$newer-boards" ../lean-iot-cloud-demo/device
+client-image() {  # client-image NAME: one of those that lean-iot-cloud-demo makes of the client
+    podman build -q --target "$1" --build-arg "LEAN_REF=$client" -t "$device-$1" ../lean-iot-cloud-demo/device
 }
+client-images() { # its Linux application, and its simulated modem and schemas
+    client-image linux && client-image source &&
+        podman run --rm "$device-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
+        cp tests/modem_trouble.py build/client/
+}
+firmware-images() { client-image maker && client-image boards; }   # who builds and signs the reference firmware, and the emulated boards
 firmware() {      # tests/firmware.py: a board, and two new versions of its software
     pod=lean-iot-gateway-firmware; podman volume rm -f $pod; podman volume create $pod
-    podman run --rm --network none -e DEMO_DEVICES=0 -e DEMO_BOARDS=1 -v "$pod:/out" "$newer" sh -c 'cd /usr/local/lib/demo &&
+    podman run --rm --network none -e DEMO_DEVICES=0 -e DEMO_BOARDS=1 -v "$pod:/out" "$device-linux" sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' &&
-        podman run --rm --network none --user 0 -v "$pod:/out" --entrypoint sh "$newer-maker" -c 'mkdir /out/firmware /out/releases && rmdir /firmware /releases &&
+        podman run --rm --network none --user 0 -v "$pod:/out" --entrypoint sh "$device-maker" -c 'mkdir /out/firmware /out/releases && rmdir /firmware /releases &&
             ln -s /out/firmware /out/releases / && for v in "" "release 1.1.0" "release 1.2.0"; do python3 /usr/local/lib/demo/maker.py $v || exit 1; done' || return 1
     # The board asks the name server in its own container, and 10.0.2.2 is how QEMU calls the computer that it runs on.
     pod_up --add-host emqx.internal:10.0.2.2 --dns 127.0.0.1 || return 1
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
-    podman run -d --pod "$pod" --name "$pod-board" --user 0 -v "$pod:/out" "$newer-boards" \
+    podman run -d --pod "$pod" --name "$pod-board" --user 0 -v "$pod:/out" "$device-boards" \
         sh -c 'ln -s /out/boards /out/firmware / && python3 /usr/local/lib/demo/run_boards.py | tee /out/device.log'
     in_pod --rm -v "$pod:/keys:ro" -e SERIAL=FW-0001 $image:tests python tests/firmware.py; local result=$?
     echo "--- the board's log"; podman logs "$pod-board" 2>&1 | tail -n 60 | cut -c 1-300
     return $result
 }
 
-newer-client() {  # its device image, its simulated modem and its schemas
-    podman build -q --target linux --build-arg "LEAN_REF=$client" -t "$newer" ../lean-iot-cloud-demo/device &&
-        podman build -q --target source --build-arg "LEAN_REF=$client" -t "$newer-source" ../lean-iot-cloud-demo/device &&
-        podman run --rm "$newer-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
-        cp tests/modem_trouble.py build/client/
-}
 build() {
     podman build -q --target rust -t $image:rust . >$log/build.log 2>&1 && podman build -q --target tests -t $image:tests . >>$log/build.log 2>&1 ||
         { tail -30 $log/build.log; echo "FAILED  build"; exit 1; }
@@ -124,9 +119,9 @@ finish() { local p; for p in "${running[@]}"; do wait "$p" || failed=1; done; ru
 
 [ $# -gt 0 ] || set -- lint unit component vulnerabilities
 [ "$*" != quick ] || set -- lint unit
-for s; do case $s in lint | unit | component | vulnerabilities | real-client | health | firmware) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac; done
+for s; do case $s in lint | unit | component | vulnerabilities | real-client | health | firmware) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac; done
 build
-[[ " $* " != *" health "* ]] || { start newer-client; finish; [ $failed = 0 ] || exit 1; }
+[[ ! " $* " =~ \ (real-client|health|firmware)\  ]] || { start client-images; finish; [ $failed = 0 ] || exit 1; }
 [[ " $* " != *" firmware "* ]] || { start firmware-images; finish; [ $failed = 0 ] || exit 1; }
 for s; do
     case $s in
