@@ -67,6 +67,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-linux" \
         sh -c 'ln -s /out/devices /devices
             options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
+            options "\"--health\"," ""      # only the scenarios about it: a report is one more message to count
             case $SCENARIO in
             clean) options "\"--session-expiry\", \"3600\"" "\"--clean\"" ;;
             held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
