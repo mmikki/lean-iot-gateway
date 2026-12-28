@@ -208,6 +208,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S15** | A limit on unfinished connections to the devices' port | Built and tested ([how](device-port.md)). Places and handshakes are shared by address, so one stranger can't keep devices out. Thousands of addresses can: that is [the provider's to stop](production.md#the-devices-port) |
 | **S16** | A limit on the memory that a service's requests and answers take | Built and tested ([how](request-memory.md)). Each service has 16 MB at once, and what is more waits. What waits for slow devices is S17 |
 | **S17** | A limit on the memory for what waits for devices that don't read | Built and tested ([how](slow-devices.md)). Each device has 8 KB of its own, and all share 64 MB for more. One that takes no answers isn't read any further, so one stolen certificate can't fill a node |
+| **S18** | A service that is broken into can't stop the others, or the gateway | **Missing:** a service's database user can, though it may only read. [A proposal](service-access.md) |
 
 [running.md](running.md) says how to make the tokens, the certificates and the database users.
 
