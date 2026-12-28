@@ -96,7 +96,7 @@ A batch of 8 MB for 1,000 devices on another node took 100 MB on the node that p
 ## What it doesn't do
 
 - **It isn't exact.** The limits count the bytes of the requests and answers. What the gateway makes of them takes several times as much.
-- **It doesn't count what waits for slow devices.** Each connected device can have 256 KB waiting, until it has read them. A service that sends as fast as it can to 1,000 connected devices took 263 MB in that way. With 10,000 that don't read it would be 2.5 GB, calculated. More for the same device gets `congested`.
+- **It doesn't count what waits for slow devices.** A service that sends as fast as it can to devices that don't read can take 400 KB for each: 4 GB for 10,000, calculated. [A proposal](slow-devices.md) is about that.
 - **It doesn't limit how often a service calls.** One that calls without end takes processor time.
 - **While nodes with and without these limits run side by side,** a batch above 8 MB that an old one passes on can still get `unknown`.
 
