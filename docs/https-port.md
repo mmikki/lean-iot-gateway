@@ -90,7 +90,7 @@ One call took 1.1 s, probably because its first packet was dropped and sent agai
 - **It doesn't make the network safe.** An attacker in there is a serious breach, whatever this port withstands. The network must be [closed and watched](production.md#the-services-network): these limits are the second line.
 - **It doesn't stop a flood of handshakes.** Each took 0.35 ms of processor time, so some 3,000 a second keep one core busy. Only the network can stop that.
 - **A service with a token can still fill the memory.** A request may have 64 MB: 20 unfinished ones of 20 MB took 400 MB. The 30 seconds end them, but 100 connections are enough for 6 GB. It takes a stolen token or a bad fault.
-  A smaller limit needs a look at what services really send.
+  [A proposal](request-memory.md) says what services really send, and what they should get.
 - **A token that was removed doesn't end its connections.** Each call is refused from then on, and the connection goes once it is idle for two minutes.
 
 ## The devices' port
