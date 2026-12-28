@@ -187,7 +187,7 @@ pub fn the_one<'a>(names: &[&'a [u8]]) -> Option<&'a str> {
     std::str::from_utf8(name).ok()
 }
 
-/// New connections a second; the others wait in the backlog. 0: no limit.
+/// So many a second, evenly. 0: no limit.
 pub struct Pace {
     every: Duration,
     next: Instant,

@@ -7,7 +7,7 @@
 - **A connection must show a valid token within 10 seconds.** At most 500 may still owe it, and when there are more, the oldest goes. So the port never fills up.
 - **Before, a stranger on the services' network could stop the whole gateway, without a token.** With 1,010 connections, left half finished, no device and no service could connect.
 - **A service that has shown its token** gets 100 connections of its own, so a fault in one can't shut out the others.
-- **The devices' port has a similar hole,** which this doesn't close. It needs [a proposal of its own](#the-devices-port), next.
+- **The devices' port** has [limits of its own](device-port.md).
 
 ## What a stranger could do before
 
@@ -92,18 +92,13 @@ One call took 1.1 s, probably because its first packet was dropped and sent agai
 - **A service with a token can still fill the memory.** A request may have 64 MB: 20 unfinished ones of 20 MB took 400 MB. The 30 seconds end them, but 100 connections are enough for 6 GB. It takes a stolen token or a bad fault.
   A smaller limit needs a look at what services really send.
 - **A token that was removed doesn't end its connections.** Each call is refused from then on, and the connection goes once it is idle for two minutes.
-- **It doesn't help the devices' port.**
 
 ## The devices' port
 
-**The same hole is there, and that port is open to the internet.** 1,100 connections that never began a handshake kept the services out too. There they end after 10 s, but a stranger can open new ones: with 1,024 files, about 100 a second are enough.
-After the handshake, a device needs its certificate, so nobody else gets further.
-
-"The oldest goes" doesn't fit there as it is: a device on a poor mobile network may need seconds for its handshake, and thousands come back at once after a failure. So it needs its own numbers and its own tests.
+It had a similar hole, and is open to the internet: 1,100 connections that never began a handshake kept the services out too. "The oldest goes" alone doesn't fit there, as a device on a poor mobile network may need seconds for its handshake.
+[It has rules of its own](device-port.md), by address.
 
 **No limit in the gateway stops a large attack from the internet.** [production.md](production.md#the-devices-port) says what does.
-
-**Until then:** allow the gateway many open files, such as 524,288. That much takes 52,000 new connections a second.
 
 ## How it is tested
 

@@ -205,7 +205,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 | **S14** | A limit on connections to the HTTPS port | Built and tested ([how](https-port.md)). Without a token a connection has 10 seconds, and the oldest goes when there are too many. Each service has 100. A flood of TLS handshakes is [the network's to stop](production.md#the-services-network) |
-| **S15** | A limit on unfinished connections to the devices' port | **Missing.** A stranger can use up the gateway's open files. Until then, [allow it many](https-port.md#the-devices-port) |
+| **S15** | A limit on unfinished connections to the devices' port | Built and tested ([how](device-port.md)). Places and handshakes are shared by address, so one stranger can't keep devices out. Thousands of addresses can: that is [the provider's to stop](production.md#the-devices-port) |
 
 [running.md](running.md) says how to make the tokens, the certificates and the database users.
 

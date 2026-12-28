@@ -124,5 +124,5 @@ All are environment variables.
 | `MQTT_PORT`, `HTTP_PORT` | 1883, 8080 | Use 8883 for devices. Only that one may be open to the internet. A load balancer before it must pass the TLS through unopened |
 | `MAX_QOS` | 0 | 1 for lean-c-iot-client: its messages are acknowledged once they are stored |
 | `BUFFER_MB` | 64 | For messages that wait for the database |
-| `HANDSHAKES` | No limit | New TLS connections a second |
+| `HANDSHAKES` | 300 for each core | New TLS connections from devices a second. More wait, up to 8 seconds, and [each address gets its turn](device-port.md). 0: no limit, and no protection for the connected devices |
 | `INSECURE` | — | `yes` lets it start without certificates and with the tables' owner. **For tests on one computer only** |
