@@ -19,4 +19,7 @@ is missing):
   `build/check/PART.log`.
 - **The real client:** `scripts/check.sh real-client`, on this computer
   only: it needs the device image that lean-iot-cloud-demo builds.
+- **The evidence pack** reads `.github/evidence.toml`: a new file needs
+  an area there, a new kind of check a rule. CI doesn't run `real-client`
+  and `health`: a change that V3 flags says whether they were run.
 - **Never commit** `build/` or `target/`.
