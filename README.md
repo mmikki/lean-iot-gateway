@@ -4,9 +4,9 @@ A small MQTT server for devices that use
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client). Devices talk to the cloud and the cloud
 talks to devices, over mutual TLS. Devices never talk to each other, so it needs no message broker.
 
-> **Status: early.** The code began as the Rust gateway of the proof of concept. The first milestone is to
-> prove that the real client works with it in full: [docs/compatibility.md](docs/compatibility.md) says what is missing.
-> Until then, use Mosquitto or EMQX.
+> **Status: early, and not for production.** The first milestone is reached: the real client 0.6.0 works with it through a whole
+> life on two nodes, also when a node or the database fails. [docs/compatibility.md](docs/compatibility.md) says what was never tried,
+> and [docs/security.md](docs/security.md#what-is-built-and-what-isnt) what is missing. For real devices, use Mosquitto or EMQX.
 
 ## How it works
 
@@ -55,9 +55,9 @@ minutes, more the first time.
 
 ## Where it comes from
 
-The proof of concept, `mqtt-server-poc`, built the same gateway in Python, Go and Rust and compared them. The
+A proof of concept, `mqtt-server-poc`, which isn't public, built the same gateway in Python, Go and Rust and compared them. The
 Rust gateway did 12 hours with 2,000 simulated devices: 4.3 million commands, none over a second, and no
-growing memory. That project stays as it is, for learning. This one continues with Rust only.
+growing memory. This project continues with Rust only.
 
 ## The order of work
 
@@ -74,4 +74,9 @@ growing memory. That project stays as it is, for learning. This one continues wi
 | [lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo) | A whole demo cloud with EMQX as its broker: the back end that this gateway doesn't have |
 | [tiny-test-harness](https://github.com/mmikki/tiny-test-harness) | Tests devices against faulty networks and servers |
 
-Licensed under Apache-2.0 ([LICENSE](LICENSE)).
+## Contributing, security and licence
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to take part, and [SECURITY.md](SECURITY.md) how to report a vulnerability in private.
+
+Licensed under the [Apache License, Version 2.0](LICENSE), as the client is. The packages it is built from
+([Cargo.lock](Cargo.lock)) keep their own licences.

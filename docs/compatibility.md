@@ -2,7 +2,7 @@
 
 **A draft, of 26 December 2026,** for client **0.6.0**. It lists what the client needs from a server, what the
 gateway does today, and which test must prove it. The gateway began as the proof of concept's
-(`mqtt-server-poc`, commit `cf1cd0a`), unchanged.
+(`mqtt-server-poc`, commit `cf1cd0a`, which isn't public), unchanged.
 
 **Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-guide.md),
 [requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/requirements.md) (names such as CONN-9),
