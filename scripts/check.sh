@@ -2,17 +2,20 @@
 # Every check of this project, the same here and in GitHub (.github/workflows/check.yml). Needs Podman only.
 #   scripts/check.sh           what a change must pass: lint unit component vulnerabilities
 #   scripts/check.sh quick     lint unit, for every save
-#   scripts/check.sh STEP...   lint unit component vulnerabilities real-client
+#   scripts/check.sh STEP...   lint unit component vulnerabilities real-client health
 # Each part's output is in build/check/PART.log. Never run two at once: they use the same names.
 # FILES="tests/test_tls.py": only these files of the step component.
 # real-client needs the device image of lean-iot-cloud-demo: `./demo.sh up` there builds it.
+# health needs that repository beside this one: it builds its device with a newer client, as no release sends the health report yet.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
 device=localhost/lean-iot-cloud-demo-device:dev
+client=f8c0fb5b275c74ea733227f82cead6346529198e21bf35745639ee9d3d02838a   # lean-c-iot-client, for the step health
+newer=localhost/lean-iot-gateway-device:${client:0:7}
 postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
-log=build/check; mkdir -p $log
+log=build/check; mkdir -p $log build/client
 
 # The parts of the steps. Those of one step don't depend on each other.
 lint-rust() {     # the two volumes make the second time quick
@@ -46,7 +49,12 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`: tests/milestone.py
+real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`: tests/milestone.py, or `held` or `trouble`: tests/health.py
+    local script="tests/real_client.py $1" own_nodes=
+    case $1 in
+    milestone) script=tests/milestone.py own_nodes=yes ;;
+    held | trouble) script="tests/health.py $1" own_nodes=yes device=$newer ;;
+    esac
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
     podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" $device sh -c 'cd /usr/local/lib/demo &&
@@ -54,20 +62,31 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     local share=; [ "$1" != milestone ] || share=--share=net,ipc,uts,pid        # it stops the database's processes, and the device's
     pod_up --add-host emqx:127.0.0.1 $share || return 1       # the name in the server's certificate
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
-    [ "$1" = milestone ] ||       # it starts its nodes itself
+    [ $own_nodes ] ||             # or it starts them itself
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
         -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
-    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" $device \
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" $device \
         sh -c 'ln -s /out/devices /devices
-            [ $SCENARIO != clean ] || sed -i "s/\"--session-expiry\", \"3600\"/\"--clean\"/" /usr/local/lib/demo/run_devices.py
+            options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
+            case $SCENARIO in
+            clean) options "\"--session-expiry\", \"3600\"" "\"--clean\"" ;;
+            held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
+            trouble) options "\"--model\"" "\"--health\", \"--modem\", \"/tmp/modem\", \"--io-fail-every\", \"2\", \"--model\""
+                python3 /client/modem_trouble.py & ;;
+            esac
             python3 /usr/local/lib/demo/run_devices.py | tee /out/device.log'
-    local script="tests/real_client.py $1"; [ "$1" != milestone ] || script=tests/milestone.py
-    in_pod --rm -v "$pod:/keys:ro" $image:tests python $script; local result=$?
+    in_pod --rm -v "$pod:/keys:ro" -v "$PWD/build/client:/client:ro,z" $image:tests python $script; local result=$?
     echo "--- the device's log"; podman logs "$pod-device" 2>&1 | tail -n 60 | cut -c 1-300
     return $result
 }
 
+newer-client() {  # its device image, its simulated modem and its schemas
+    podman build -q --target linux --build-arg "LEAN_REF=$client" -t "$newer" ../lean-iot-cloud-demo/device &&
+        podman build -q --target source --build-arg "LEAN_REF=$client" -t "$newer-source" ../lean-iot-cloud-demo/device &&
+        podman run --rm "$newer-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
+        cp tests/modem_trouble.py build/client/
+}
 build() {
     podman build -q --target rust -t $image:rust . >$log/build.log 2>&1 && podman build -q --target tests -t $image:tests . >>$log/build.log 2>&1 ||
         { tail -30 $log/build.log; echo "FAILED  build"; exit 1; }
@@ -83,15 +102,17 @@ finish() { local p; for p in "${running[@]}"; do wait "$p" || failed=1; done; ru
 
 [ $# -gt 0 ] || set -- lint unit component vulnerabilities
 [ "$*" != quick ] || set -- lint unit
-for s; do case $s in lint | unit | component | vulnerabilities | real-client) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac; done
+for s; do case $s in lint | unit | component | vulnerabilities | real-client | health) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac; done
 build
+[[ " $* " != *" health "* ]] || { start newer-client; finish; [ $failed = 0 ] || exit 1; }
 for s; do
     case $s in
     lint) start lint-rust; start lint-python; start lint-shell ;;       # beside the unit tests
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) finish; start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; finish ;;
+    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; finish ;;
+    health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
     esac
 done
 finish

@@ -144,7 +144,7 @@ latest code. A new client release moves the pin together with this page.
   cloud guide says both "accept it" and "limited devices may publish nothing else": the client project should make that clear.
 - **A limited device may also publish `health`** (26 December 2026), [a report on how it is](health.md). It was this project's addition. The client's
   [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/cloud-guide.md) allows it since 27 December, but no release has that yet: 0.6.0, which this page is for, neither sends the report nor has it in its guide.
-  With a broker set up by the guide of 0.6.0, a newer client's report would be refused while it is held. This gateway takes it.
+  With a broker set up by the guide of 0.6.0, a newer client's report would be refused while it is held. This gateway takes it, [tested with the client's code of 28 December](health.md#11-what-is-next).
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
 - **The gateway ends the TLS itself** (26 December 2026). Behind a load balancer that ends it, the identity came in a header with the common name,

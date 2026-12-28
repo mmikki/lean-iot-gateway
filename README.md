@@ -49,6 +49,7 @@ minutes, more the first time.
 | `component` | Real gateways and a real PostgreSQL, tested from outside, in Python ([tests/](tests/)) |
 | `vulnerabilities` | Known faults in the packages and the image |
 | `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in, crazy and repaired. Not on GitHub: it needs an image that lean-iot-cloud-demo builds |
+| `health` | [The health reports](docs/health.md) of a newer lean-c-iot-client, from a held device and from one in trouble, to whoever monitors. About six minutes. Not on GitHub either: it builds its device from lean-iot-cloud-demo's files |
 
 `scripts/check.sh quick` runs the first two, for every save.
 

@@ -114,7 +114,7 @@ It can't know how large the disk is: watch that as well.
 
 ## What is next
 
-1. **The device's part:** a test of [the real report](health.md#11-what-is-next) against this gateway, once a release of lean-c-iot-client has it; and a limit of the client's own.
+1. **The device's part:** a release of lean-c-iot-client with [the report](health.md#11-what-is-next), and a limit of the client's own.
 2. **Firmware questions** are still stored ([B6](compatibility.md#the-back-ends-interface)): that is how the service that answers them learns of them. It needs another way first.
 
 ## Decided

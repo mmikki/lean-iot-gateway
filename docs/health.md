@@ -14,7 +14,7 @@ What a device tells of its own condition, how often, and what that costs. It wor
 This page has what a cloud's builder needs first, the whole calculation of the cost, and why it was decided so.
 
 **Status:** decided on 27 December 2026. Built in the client since, also in its reference firmware, **but in no release yet:** the newest, 0.6.0, sends no report. The modem's part was tried with a simulated modem only.
-The gateway takes the topic `d2c/{serial}/health`, also from a held device. That was tested with test messages, **not yet with a real report.**
+**The gateway passes real reports on,** also from a held device. That was tested on 28 December 2026 with the client's code of that day ([section 11](#11-what-is-next)).
 
 ## The decisions in short
 
@@ -167,7 +167,7 @@ Each number must answer a question that somebody acts on. Otherwise it stays out
 | `platform` | The platform, as far as it knows | Does memory leak, is the battery low, does the flash wear out? |
 | `app` | **Every application** | Does the device do its job? |
 | `problems` | The client and the application | What is wrong now, and for how long? |
-| `link` | Every device | What is it connected with, and how well does that work? |
+| `link` | The application, or the modem's driver. How much was sent again: the platform | What is it connected with, and how well does that work? |
 | `cellular`, `wifi` | The modem's or the Wi-Fi's driver. Nothing writes `wifi` yet | Why does the wireless connection fail? |
 | Any other name | The application | The product's own numbers, with a schema of its own |
 
@@ -313,5 +313,10 @@ that happened were visible in the report beforehand. **Test with real modems in 
 Done in lean-c-iot-client on 27 and 28 December 2026: the contract, 300 s for the keep-alive, the missing counters, the module with its domain, the parts for the connection and the modem, and the report in both reference applications.
 **It takes 4.4 KB of flash and 1.5 KB of RAM** on a Cortex-M4, and the modem's part 3.0 and 0.3 KB more. The guess here was 1 to 2 KB and under 1 KB.
 
-1. **A test of real reports against this gateway,** also from a held device, and with the interval set through the domain. It needs a client newer than 0.6.0, to which [this project's tests are pinned](compatibility.md#the-first-milestones-test).
+**Real reports through this gateway** passed on 28 December 2026: [tests/health.py](../tests/health.py), run by `scripts/check.sh health`, with the client's reference application of commit `f8c0fb5`. Each report was read as monitoring reads it, with the view and the user of [messages.md](messages.md#only-the-health-reports), and checked with the client's schema.
+
+- **A held device** sent its report. The cloud set its interval to 300 s through the domain `health`, and the next report came 300 s after the first.
+- **A device whose registration nobody answered** sent none in 70 s, and one soon after the answer. In it were a sensor that failed, and what a simulated modem had gone through: refused by the network, its data connection ended, and started anew.
+
+1. **Move the tests' pinned client** from [0.6.0](compatibility.md#the-first-milestones-test) to the first release with the report. Then the step `health` needs no device image of its own.
 2. **A pilot with real modems.**

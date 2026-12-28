@@ -3,6 +3,7 @@
 #     'pip install -q uv && uv pip compile --upgrade --universal --generate-hashes --no-header -o requirements.txt requirements.in'
 cryptography
 h11             # needed by tiny-test-harness, which the Containerfile installs
+jsonschema
 paho-mqtt
 psycopg[binary]
 pytest
