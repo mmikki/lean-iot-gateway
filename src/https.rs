@@ -1,4 +1,5 @@
-//! The port for services and other nodes: how many connections there may be, and for how long. docs/https-port.md says why.
+//! The port for services and other nodes: how many connections there may be, for how long (docs/https-port.md says why), and how
+//! much memory their calls may take (docs/request-memory.md).
 //! They prove themselves with a token (src/access.rs).
 
 use crate::access::{Caller, Right};
@@ -17,14 +18,19 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 
 /// Connections that owe a token. One more, and the oldest goes: if the new ones waited, a few strangers would shut everybody out.
 pub const STRANGERS: usize = 500;
 /// Connections of one service. Nodes have no limit: they share a name, and one that is refused can't deliver.
 pub const EACH_SERVICE: usize = 100;
+/// What the requests and answers of one service may have at once, in bytes, and those of all nodes together. More waits.
+pub const FOR_A_SERVICE: usize = 16 << 20;
+pub const FOR_THE_NODES: usize = 128 << 20;
+const TO_GET_A_TURN: Duration = Duration::from_secs(30);
+const NODES_TURN: Duration = Duration::from_secs(1); // the other node waits no longer: PEER_TIMEOUT in src/node.rs
 const TO_SHOW_A_TOKEN: Duration = Duration::from_secs(10);
 const TO_ASK: Duration = Duration::from_secs(30); // from the first byte of a request to its last
 const TO_READ_ON: Duration = Duration::from_secs(30); // from one part of an answer to the next
@@ -50,8 +56,26 @@ pub struct Connection {
     number: u64,
     pub from: IpAddr,
     service: OnceLock<String>,
+    share: OnceLock<Share>,
     clock: watch::Sender<Clock>,
 }
+
+/// The memory that a service, or all nodes, may take: a permit for each byte.
+#[derive(Clone)]
+struct Share {
+    free: Arc<Semaphore>,
+    size: usize,
+    patience: Duration,
+}
+
+impl Share {
+    fn new(size: usize, patience: Duration) -> Share {
+        Share { free: Arc::new(Semaphore::new(size)), size, patience }
+    }
+}
+
+/// Part of a share, until it is dropped.
+pub type Memory = OwnedSemaphorePermit;
 
 impl Connection {
     fn set(&self, doing: Doing, time: Option<Duration>) {
@@ -65,6 +89,21 @@ impl Connection {
     /// The whole request is here. What we do with it has time limits of its own.
     pub fn asked(&self) {
         self.set(Doing::Waiting, None);
+    }
+
+    /// So many bytes of its share, if they are free and nobody waits. No bytes are always free.
+    pub fn take(&self, bytes: usize) -> Option<Memory> {
+        let share = self.share.get()?;
+        share.free.clone().try_acquire_many_owned(bytes.min(share.size) as u32).ok()
+    }
+
+    /// The same, after those that came before. None if it takes too long.
+    pub async fn wait_for(&self, bytes: usize) -> Option<Memory> {
+        let (share, doing) = (self.share.get()?, self.clock.borrow().doing);
+        self.set(Doing::Waiting, None);
+        let turn = timeout(share.patience, share.free.clone().acquire_many_owned(bytes.min(share.size) as u32)).await;
+        self.set(doing, (doing == Doing::Asking).then_some(TO_ASK)); // the rest of the request comes only now
+        turn.ok()?.ok()
     }
 
     /// Something came from it.
@@ -103,16 +142,22 @@ impl Connection {
     }
 }
 
-#[derive(Default)]
 struct Lists {
     last: u64,
     open: usize,
     strangers: BTreeMap<u64, Arc<Connection>>, // the oldest first
-    services: HashMap<String, usize>,
+    services: HashMap<String, (usize, Share)>, // their connections
+    nodes: Share,
 }
 
-#[derive(Default)]
 pub struct Connections(Mutex<Lists>);
+
+impl Default for Connections {
+    fn default() -> Connections {
+        let nodes = Share::new(FOR_THE_NODES, NODES_TURN);
+        Connections(Mutex::new(Lists { last: 0, open: 0, strangers: BTreeMap::new(), services: HashMap::new(), nodes }))
+    }
+}
 
 impl Connections {
     fn lists(&self) -> MutexGuard<'_, Lists> {
@@ -129,7 +174,7 @@ impl Connections {
         l.open += 1;
         let (doing, end) = (Doing::Nothing { answered: false }, Some(Instant::now() + TO_SHOW_A_TOKEN));
         let clock = watch::Sender::new(Clock { doing, stuck: false, end });
-        let new = Arc::new(Connection { number: l.last, from, service: OnceLock::new(), clock });
+        let new = Arc::new(Connection { number: l.last, from, service: OnceLock::new(), share: OnceLock::new(), clock });
         if l.strangers.len() >= STRANGERS
             && let Some((_, oldest)) = l.strangers.pop_first()
         {
@@ -145,12 +190,17 @@ impl Connections {
         if c.has_token() {
             return true;
         }
-        if !caller.may(Right::Node) {
-            let n = l.services.get(&caller.name).copied().unwrap_or_default();
+        if caller.may(Right::Node) {
+            let _ = c.share.set(l.nodes.clone());
+        } else {
+            let n = l.services.get(&caller.name).map_or(0, |s| s.0);
             if n >= EACH_SERVICE || !l.strangers.contains_key(&c.number) {
                 return false; // or it was the oldest just now, and is closing
             }
-            l.services.insert(caller.name.clone(), n + 1);
+            let (n, share) =
+                l.services.entry(caller.name.clone()).or_insert_with(|| (0, Share::new(FOR_A_SERVICE, TO_GET_A_TURN)));
+            *n += 1;
+            let _ = c.share.set(share.clone());
             let _ = c.service.set(caller.name.clone());
         }
         l.strangers.remove(&c.number);
@@ -163,7 +213,7 @@ impl Connections {
         l.open -= 1;
         l.strangers.remove(&c.number);
         if let Some(service) = c.service.get()
-            && let Some(n) = l.services.get_mut(service)
+            && let Some((n, _)) = l.services.get_mut(service)
         {
             *n -= 1;
             if *n == 0 {

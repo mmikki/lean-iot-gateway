@@ -1,25 +1,27 @@
 //! The HTTP interface: for the back end, and for the other nodes.
 
 use crate::access::{Caller, Right};
-use crate::https::Connection;
+use crate::https::{Connection, Memory};
 use crate::node::{Down, Node, Outcome};
 use crate::store::{self, Decision};
-use axum::body::to_bytes;
+use axum::body::{Body, HttpBody, to_bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, CONNECTION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, EXPECT, WWW_AUTHENTICATE};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use bytes::Bytes;
-use http_body_util::LengthLimitError;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use http_body_util::{BodyExt, LengthLimitError};
+use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
+use std::fmt;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -28,7 +30,12 @@ type Who = Extension<Arc<Caller>>;
 type From = Extension<Arc<Connection>>;
 type Failure = (StatusCode, String);
 
-const LONGEST_BODY: usize = 64 << 20;
+// docs/request-memory.md says why these.
+const LONGEST_REQUEST: usize = 8 << 20;
+const LONGEST_FROM_A_NODE: usize = 20 << 20; // a batch of 8 MB, with its bytes in hexadecimal
+const LONGEST_ANSWER: usize = 4 << 20; // of messages
+const LONGEST_MESSAGE: usize = 128 << 10; // that a device can send
+const MOST: usize = 1000; // in one request
 
 fn bad(why: impl ToString) -> Failure {
     (StatusCode::BAD_REQUEST, why.to_string())
@@ -41,6 +48,44 @@ fn failed(e: store::Error) -> Failure {
 /// JSON whatever the Content-Type says, so that a caller can't get it wrong.
 fn parse<T: DeserializeOwned>(body: Bytes) -> Result<T, Failure> {
     serde_json::from_slice(&body).map_err(bad)
+}
+
+/// A list, read no further than to the first that is too many: 8 MB can hold millions of tiny ones.
+struct List<T>(Vec<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for List<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Reader<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Reader<T> {
+            type Value = List<T>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a list")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut all: A) -> Result<List<T>, A::Error> {
+                let mut list = Vec::new();
+                while let Some(x) = all.next_element()? {
+                    if list.len() == MOST {
+                        return Err(A::Error::custom(format!("{MOST} at most")));
+                    }
+                    list.push(x);
+                }
+                Ok(List(list))
+            }
+        }
+        d.deserialize_seq(Reader(PhantomData))
+    }
+}
+
+/// The caller's turn to take so much memory: at once, or after its other calls.
+async fn turn(node: &Node, connection: &Connection, bytes: usize) -> Result<Memory, Failure> {
+    if let Some(memory) = connection.take(bytes) {
+        return Ok(memory);
+    }
+    node.count("http_waited", 1);
+    connection.wait_for(bytes).await.ok_or_else(|| {
+        node.count("http_waited_in_vain", 1);
+        (StatusCode::SERVICE_UNAVAILABLE, "this service has too much under way. Nothing of this call was done".into())
+    })
 }
 
 #[derive(Deserialize)]
@@ -57,7 +102,7 @@ async fn publish(
     Extension(connection): From,
     body: Bytes,
 ) -> Result<Json<Vec<Outcome>>, Failure> {
-    let orders: Vec<Order> = parse(body)?;
+    let List::<Order>(orders) = parse(body)?;
     let read = |x: Order| {
         let topic = format!("c2d/{}/{}", x.client, x.topic);
         if x.client.is_empty()
@@ -83,19 +128,34 @@ async fn publish(
     node.publish(messages).await.map(Json).map_err(failed)
 }
 
+/// An answer, and its memory until the last of it is written.
+struct Held {
+    answer: Vec<u8>,
+    _memory: Memory,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.answer
+    }
+}
+
 async fn messages(
     State(node): App,
+    Extension(connection): From,
     Path(client): Path<String>,
     Query(q): Query<HashMap<String, String>>,
-) -> Result<Json<Vec<Value>>, Failure> {
+) -> Result<Response, Failure> {
     let limit = q.get("limit").map_or(Ok(20), |x| x.parse()).map_err(bad)?;
     if !(1..=1000).contains(&limit) {
         return Err(bad("limit: 1 to 1000"));
     }
-    let rows = node.store.messages(&client, limit).await.map_err(failed)?;
-    Ok(Json(rows.into_iter().map(|(id, topic, payload, at)| {
-        json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode(payload), "at": at})
-    }).collect()))
+    let mut memory = turn(&node, &connection, LONGEST_ANSWER.min(limit as usize * LONGEST_MESSAGE)).await?;
+    let rows = node.store.messages(&client, limit, LONGEST_ANSWER as i64).await.map_err(failed)?;
+    let row = |(id, topic, payload, at)| json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode::<Vec<u8>>(payload), "at": at});
+    let answer = serde_json::to_vec(&rows.into_iter().map(row).collect::<Vec<_>>()).map_err(|e| failed(e.into()))?;
+    drop(memory.split(memory.num_permits().saturating_sub(answer.len())));
+    Ok(([(CONTENT_TYPE, "application/json")], Bytes::from_owner(Held { answer, _memory: memory })).into_response())
 }
 
 async fn client(State(node): App, Path(client): Path<String>) -> Result<Json<Value>, Failure> {
@@ -114,14 +174,9 @@ async fn decide(node: Arc<Node>, caller: Arc<Caller>, client: String, d: Decisio
     }))
 }
 
-fn list<T: DeserializeOwned>(body: Bytes) -> Result<Vec<T>, Failure> {
-    let list: Vec<T> = parse(body)?;
-    if list.len() > 1000 { Err(bad("1000 at most")) } else { Ok(list) }
-}
-
 /// The same for many. An answer for each, in their order.
 async fn decide_many(node: Arc<Node>, caller: Arc<Caller>, body: Bytes, d: Decision) -> Result<Json<Vec<Value>>, Failure> {
-    let clients: Vec<String> = list(body)?;
+    let List::<String>(clients) = parse(body)?;
     if clients.iter().any(|c| c.is_empty() || c.contains(['/', '\0'])) {
         return Err(bad("bad client"));
     }
@@ -146,7 +201,7 @@ async fn alarms(State(node): App) -> Result<Json<Vec<Value>>, Failure> {
 }
 
 async fn close_alarms(State(node): App, Extension(caller): Who, body: Bytes) -> Result<Json<Vec<bool>>, Failure> {
-    let ids: Vec<i64> = list(body)?;
+    let List::<i64>(ids) = parse(body)?;
     let closed = node.store.close_alarms(&caller.name, &ids).await.map_err(failed)?;
     Ok(Json(ids.iter().map(|id| closed.contains(id)).collect()))
 }
@@ -169,7 +224,13 @@ fn forbidden(node: &Node, caller: &Caller, right: Right, connection: &Connection
     (StatusCode::FORBIDDEN, format!("this needs the right `{}`", right.name()))
 }
 
-/// The token and its right, before anything of the body is read.
+/// Many callers send the whole body before they read an answer. If nobody took it, they would see a broken connection instead.
+async fn throw_away(mut body: Body, connection: Arc<Connection>) {
+    while let Some(Ok(_)) = body.frame().await {}
+    connection.took(); // from here on it is idle, and may ask again
+}
+
+/// The token, its right, and room in the memory, before anything of the body is read.
 async fn check(
     State((node, right)): State<(Arc<Node>, Option<Right>)>,
     Extension(connection): From,
@@ -193,7 +254,23 @@ async fn check(
     }
     request.extensions_mut().insert(caller);
     let (parts, body) = request.into_parts();
-    let body = match to_bytes(body, LONGEST_BODY).await {
+    let longest = if right == Some(Right::Node) { LONGEST_FROM_A_NODE } else { LONGEST_REQUEST };
+    let bytes = body.size_hint().exact().map_or(longest, |n| n as usize); // it needn't say how long it is
+    let room = if bytes > longest {
+        Err((StatusCode::PAYLOAD_TOO_LARGE, format!("{longest} bytes at most")))
+    } else {
+        turn(&node, &connection, bytes).await
+    };
+    let _memory = match room {
+        Ok(memory) => memory,
+        Err(why) => {
+            if !parts.headers.contains_key(EXPECT) {
+                tokio::spawn(throw_away(body, connection));
+            }
+            return why.into_response();
+        }
+    };
+    let body = match to_bytes(body, longest).await {
         Ok(body) => body,
         Err(e) if e.source().is_some_and(|e| e.is::<LengthLimitError>()) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => return bad(e).into_response(),
@@ -229,6 +306,6 @@ pub fn api(node: Arc<Node>) -> Router {
         .route("/internal/deliver", post(deliver).route_layer(with(Right::Node)))
         .route("/internal/taken-over", post(taken_over).route_layer(with(Right::Node)))
         .route("/ready", get(ready)) // for load balancers, which have no token
-        .layer(DefaultBodyLimit::max(LONGEST_BODY))
+        .layer(DefaultBodyLimit::disable()) // `check` has one
         .with_state(node)
 }

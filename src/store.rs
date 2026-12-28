@@ -207,9 +207,13 @@ impl Store {
         self.execute(sql, &[&ids, &questions]).await
     }
 
-    pub async fn messages(&self, client: &str, limit: i64) -> Result<Vec<(i64, String, Vec<u8>, String)>> {
-        let sql = "SELECT id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM message WHERE client_id = $1 ORDER BY id DESC LIMIT $2";
-        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&client, &limit]).await?)?;
+    /// The newest: so many, or so many bytes of them, but at least one.
+    pub async fn messages(&self, client: &str, limit: i64, bytes: i64) -> Result<Vec<(i64, String, Vec<u8>, String)>> {
+        let sql = "SELECT id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+            FROM (SELECT *, row_number() OVER newest AS n, sum(octet_length(topic) + octet_length(payload)) OVER newest AS size
+                FROM (SELECT * FROM message WHERE client_id = $1 ORDER BY id DESC LIMIT $2) AS last WINDOW newest AS (ORDER BY id DESC)) AS last
+            WHERE n = 1 OR size <= $3 ORDER BY id DESC";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&client, &limit, &bytes]).await?)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
     }
 
