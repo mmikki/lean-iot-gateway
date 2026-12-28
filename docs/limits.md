@@ -46,7 +46,8 @@ The device sends a small report to `d2c/{serial}/health` every hour, and at once
   one each minute. A device that saves more must send it more slowly, or needs limits of its own.
 - **A crazy device stores at most about 8 MB** before it is held.
 - Sizes are content, topic and 200 bytes for each message, about what the database needs. A day is a UTC day. Firmware questions (`fw/get`) don't count for
-  the 5 messages a second, as an update asks 20 times a second. They count for everything else.
+  the 5 messages a second, as an update asks 20 times a second. They are slowed down like everything else, but that doesn't count
+  towards the 60 seconds: [a fast update is no flood](firmware.md#a-fast-update-is-no-flood). They count for the limits of a day.
 - **Connecting again and again** (30 times in 10 minutes) gives an alarm, not a hold: a hold wouldn't stop it, and the cause may be the network.
 
 **What a hold does** exists already. The device stays connected. What it sends is acknowledged and dropped, and it gets no commands. Settings, maintenance and new software
@@ -114,8 +115,7 @@ It can't know how large the disk is: watch that as well.
 
 ## What is next
 
-1. **The device's part:** a release of lean-c-iot-client with [the report](health.md#11-what-is-next), and a limit of the client's own.
-2. **Firmware questions** are still stored ([B6](compatibility.md#the-back-ends-interface)): that is how the service that answers them learns of them. It needs another way first.
+**The device's part:** a release of lean-c-iot-client with [the report](health.md#11-what-is-next), and a limit of the client's own.
 
 ## Decided
 

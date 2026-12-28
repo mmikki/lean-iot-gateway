@@ -11,11 +11,12 @@ PostgreSQL 18. The user that owns the tables makes them, before the first start 
 DB="host=db.internal user=owner password=... dbname=iot sslmode=verify-full sslrootcert=/etc/gateway/db-ca.pem" lean-iot-gateway create-tables
 ```
 
-This user needs the right to make roles (`CREATEROLE`) the first time. Then make the other users, each in one role:
+This user needs the right to make roles (`CREATEROLE`) the first time, and when an update brings a new one. Then make the other users, each in one role:
 
 ```sql
 CREATE ROLE node1 LOGIN PASSWORD '...' IN ROLE lean_gateway;           -- the nodes. Not the owner: the gateway refuses that
 CREATE ROLE device_service LOGIN PASSWORD '...' IN ROLE lean_backend;  -- a service. Reads messages, and who is released
+CREATE ROLE firmware LOGIN PASSWORD '...' IN ROLE lean_firmware;       -- the service that gives out new software: only the devices' questions
 CREATE ROLE audit LOGIN PASSWORD '...' IN ROLE lean_auditor;           -- reads who decided what, and nothing else
 ```
 
@@ -52,6 +53,7 @@ sha256sum < commands.token                                     # for the gateway
 # name           SHA-256 of the token                                              rights
 device-service   0c4b...64 digits...                                               register,configure
 commands         91fe...                                                           command
+firmware         b7e2...                                                           firmware
 monitoring       5d02...                                                           observe,restrict
 release-service  a7c3...                                                           release
 nodes            e810...                                                           node

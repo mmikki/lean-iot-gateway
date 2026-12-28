@@ -65,9 +65,13 @@ def test_a_held_device_cannot_flood_what_it_may_send(qos1, db, device, topic):
     qos1.call("DELETE", f"/released/{name}")
     d = Raw(qos1.mqtt, name)
     for i in range(1, 11):
-        d.publish(f"d2c/{name}/{topic}", b"x" * 750, 1, i)
+        d.publish(f"d2c/{name}/{topic}", f"{i:750}".encode(), 1, i)
         assert d.read() == (m.PUBACK, 0, i.to_bytes(2))
-    assert count(db, name) in (4, 5)
+    if topic == "fw/get":                                           # only the newest is kept, and the later ones were dropped
+        time.sleep(0.5)
+        assert int(db.execute("SELECT question FROM firmware_question WHERE client_id = %s", (name,)).fetchone()[0]) in (4, 5)
+    else:
+        assert count(db, name) in (4, 5)
     wait_for(lambda: causes(qos1, name) == ["held_flood"], what="alarm")
     assert qos1.publish((name, "maint", "x")) == ["sent"]           # still in reach
     assert d.read()[0] == m.PUBLISH

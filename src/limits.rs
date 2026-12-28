@@ -90,6 +90,7 @@ pub struct Meter {
     messages: f64, // what it may still send at once. Below zero, it has to wait
     bytes: f64,
     waited: f64,                      // seconds, before the next packet was read
+    asked: bool,                      // that packet was a question for firmware
     strain: f64,                      // seconds slowed down, less those that it wasn't
     window: (Instant, f64, f64, f64), // since when, messages, bytes, and how many windows before were over the limit
     connects: (Instant, f64),
@@ -107,6 +108,7 @@ impl Meter {
             messages: f64::MAX, // cut to what the kind allows
             bytes: f64::MAX,
             waited: 0.0,
+            asked: false,
             strain: 0.0,
             window: (now, 0.0, 0.0, 0.0),
             connects: (now, 0.0),
@@ -149,8 +151,10 @@ impl Meter {
         let wait = (-self.messages / l.slow_messages).max(-self.bytes / l.slow_bytes).max(0.0);
         // How fast it would send isn't seen any more, only that it always has more.
         let slowed = self.waited.min(passed);
-        self.strain = (self.strain + slowed - (passed - slowed)).max(0.0);
-        self.waited = wait;
+        // A fast update always has more too, and is no flood: its questions are not stored for long.
+        let strained = if self.asked { 0.0 } else { slowed };
+        self.strain = (self.strain + strained - (passed - slowed)).max(0.0);
+        (self.waited, self.asked) = (wait, what == Sent::Firmware);
         v.wait = Duration::from_secs_f64(wait.min(3600.0));
         if self.strain >= l.hold_s {
             v.alarms.push(Alarm { cause: Flood, seen: self.strain, allowed: l.hold_s });

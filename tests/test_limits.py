@@ -33,7 +33,7 @@ def alive(d):
 
 
 @pytest.mark.parametrize("version", [m.V311, m.V5])
-def test_a_new_device_may_send_little(qos1, stored, new, version):
+def test_a_new_device_may_send_little(qos1, stored, db, new, version):
     """What it may not send is acknowledged and dropped. A refusal could keep the real client away for minutes, for a message
     that it sent before it was held."""
     before = qos1.get("/stats").get("up_held", 0)
@@ -42,7 +42,9 @@ def test_a_new_device_may_send_little(qos1, stored, new, version):
         d.publish(f"d2c/{new}/{topic}", topic.encode(), qos=1, packet_id=i)
     for i in range(1, len(UP_NOT + UP) + 1):                        # in the order they were sent, as the standard asks
         assert d.read() == (m.PUBACK, 0, i.to_bytes(2))
-    assert [t for t, _ in stored(new, len(UP))] == [f"d2c/{new}/{t}" for t in UP]
+    kept = [t for t in UP if t != "fw/get"]                         # that goes to a table of its own
+    assert [t for t, _ in stored(new, len(kept))] == [f"d2c/{new}/{t}" for t in kept]
+    wait_for(lambda: db.execute("SELECT question FROM firmware_question WHERE client_id = %s", (new,)).fetchall() == [(b"fw/get",)], what="question")
     assert qos1.get("/stats")["up_held"] - before == len(UP_NOT)
 
 

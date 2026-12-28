@@ -157,6 +157,30 @@ fn a_crazy_device_is_held_in_a_minute() {
     }
 }
 
+/// It asks for the next piece as soon as it has one, and on a fast link that is as fast as the gateway lets it. It is slowed down all the
+/// same. Whoever asks without end is found by the limits of a day.
+#[test]
+fn a_fast_update_is_no_flood() {
+    let mut d = Sender::new();
+    let took = d.send(4_000, 0.0, 80, Sent::Firmware); // 2 MB
+    assert!((78.0..81.0).contains(&took) && d.alarms.is_empty(), "{took} {:?}", d.alarms);
+    d.send(50 * 3_600 * 5, 0.0, 80, Sent::Firmware);
+    assert_eq!(d.causes(), [Cause::Day, Cause::DayFlood]);
+}
+
+/// A few questions in between don't hide a flood, nor does an update make one of the device's normal messages.
+#[test]
+fn a_flood_during_an_update() {
+    for (questions, messages, cause) in [(1, 1, vec![Cause::Flood]), (50, 1, vec![])] {
+        let mut d = Sender::new();
+        while d.alarms.is_empty() && d.now - d.start < Duration::from_secs(300) {
+            d.send(questions, 0.0, 80, Sent::Firmware);
+            d.send(messages, 0.0, 200, Sent::Other);
+        }
+        assert_eq!(d.causes(), cause, "{questions} {messages}");
+    }
+}
+
 /// Whatever else a held device floods, its report still counts. But it can't be used for another flood.
 #[test]
 fn a_held_device_says_how_it_is() {

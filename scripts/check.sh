@@ -2,16 +2,17 @@
 # Every check of this project, the same here and in GitHub (.github/workflows/check.yml). Needs Podman only.
 #   scripts/check.sh           what a change must pass: lint unit component vulnerabilities
 #   scripts/check.sh quick     lint unit, for every save
-#   scripts/check.sh STEP...   lint unit component vulnerabilities real-client health
+#   scripts/check.sh STEP...   lint unit component vulnerabilities real-client health firmware
 # Each part's output is in build/check/PART.log. Never run two at once: they use the same names.
 # FILES="tests/test_tls.py": only these files of the step component.
 # real-client needs the device image of lean-iot-cloud-demo: `./demo.sh up` there builds it.
-# health needs that repository beside this one: it builds its device with a newer client, as no release sends the health report yet.
+# health and firmware need that repository beside this one: they build their devices with a newer client than the
+# other steps, whose release has no health report.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
 device=localhost/lean-iot-cloud-demo-device:dev
-client=f8c0fb5b275c74ea733227f82cead6346529198e21bf35745639ee9d3d02838a   # lean-c-iot-client, for the step health
+client=f8c0fb5b275c74ea733227f82cead6346529198e21bf35745639ee9d3d02838a   # lean-c-iot-client, for the steps health and firmware
 newer=localhost/lean-iot-gateway-device:${client:0:7}
 postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
@@ -40,7 +41,7 @@ pod_up() {        # pod_up OPTIONS...: the pod $pod with a new database. It goes
     local n; for n in {1..150}; do podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done
     # As in real life: the tables' owner makes them, and the others have users with fewer rights.
     in_pod --rm $image:tests lean-iot-gateway create-tables && podman exec "$pod-db" psql -qU postgres -v ON_ERROR_STOP=1 \
-        -c 'CREATE ROLE node1 LOGIN IN ROLE lean_gateway' -c 'CREATE ROLE service1 LOGIN IN ROLE lean_backend' -c 'CREATE ROLE auditor1 LOGIN IN ROLE lean_auditor'
+        -c 'CREATE ROLE node1 LOGIN IN ROLE lean_gateway' -c 'CREATE ROLE service1 LOGIN IN ROLE lean_backend' -c 'CREATE ROLE firmware1 LOGIN IN ROLE lean_firmware' -c 'CREATE ROLE auditor1 LOGIN IN ROLE lean_auditor'
 }
 in_pod() { podman run --pod "$pod" -e DB="host=127.0.0.1 user=postgres dbname=postgres" -e NODE_DB="host=127.0.0.1 user=node1 dbname=postgres" "$@"; }
 
@@ -81,6 +82,27 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     return $result
 }
 
+firmware-images() {   # the reference firmware's: who builds and signs it, and the emulated boards
+    podman build -q --target linux --build-arg "LEAN_REF=$client" -t "$newer" ../lean-iot-cloud-demo/device &&
+        podman build -q --target maker --build-arg "LEAN_REF=$client" -t "$newer-maker" ../lean-iot-cloud-demo/device &&
+        podman build -q --target boards --build-arg "LEAN_REF=$client" -t "$newer-boards" ../lean-iot-cloud-demo/device
+}
+firmware() {      # tests/firmware.py: a board, and two new versions of its software
+    pod=lean-iot-gateway-firmware; podman volume rm -f $pod; podman volume create $pod
+    podman run --rm --network none -e DEMO_DEVICES=0 -e DEMO_BOARDS=1 -v "$pod:/out" "$newer" sh -c 'cd /usr/local/lib/demo &&
+        sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' &&
+        podman run --rm --network none --user 0 -v "$pod:/out" --entrypoint sh "$newer-maker" -c 'mkdir /out/firmware /out/releases && rmdir /firmware /releases &&
+            ln -s /out/firmware /out/releases / && for v in "" "release 1.1.0" "release 1.2.0"; do python3 /usr/local/lib/demo/maker.py $v || exit 1; done' || return 1
+    # The board asks the name server in its own container, and 10.0.2.2 is how QEMU calls the computer that it runs on.
+    pod_up --add-host emqx.internal:10.0.2.2 --dns 127.0.0.1 || return 1
+    in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
+    podman run -d --pod "$pod" --name "$pod-board" --user 0 -v "$pod:/out" "$newer-boards" \
+        sh -c 'ln -s /out/boards /out/firmware / && python3 /usr/local/lib/demo/run_boards.py | tee /out/device.log'
+    in_pod --rm -v "$pod:/keys:ro" -e SERIAL=FW-0001 $image:tests python tests/firmware.py; local result=$?
+    echo "--- the board's log"; podman logs "$pod-board" 2>&1 | tail -n 60 | cut -c 1-300
+    return $result
+}
+
 newer-client() {  # its device image, its simulated modem and its schemas
     podman build -q --target linux --build-arg "LEAN_REF=$client" -t "$newer" ../lean-iot-cloud-demo/device &&
         podman build -q --target source --build-arg "LEAN_REF=$client" -t "$newer-source" ../lean-iot-cloud-demo/device &&
@@ -102,9 +124,10 @@ finish() { local p; for p in "${running[@]}"; do wait "$p" || failed=1; done; ru
 
 [ $# -gt 0 ] || set -- lint unit component vulnerabilities
 [ "$*" != quick ] || set -- lint unit
-for s; do case $s in lint | unit | component | vulnerabilities | real-client | health) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac; done
+for s; do case $s in lint | unit | component | vulnerabilities | real-client | health | firmware) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac; done
 build
 [[ " $* " != *" health "* ]] || { start newer-client; finish; [ $failed = 0 ] || exit 1; }
+[[ " $* " != *" firmware "* ]] || { start firmware-images; finish; [ $failed = 0 ] || exit 1; }
 for s; do
     case $s in
     lint) start lint-rust; start lint-python; start lint-shell ;;       # beside the unit tests
@@ -112,6 +135,7 @@ for s; do
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
     real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; finish ;;
+    firmware) start firmware ;;                                         # beside those after it
     health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
     esac
 done

@@ -111,9 +111,11 @@ READS = ["SELECT 1 FROM kind", "SELECT 1 FROM fleet", "SELECT 1 FROM device_kind
 
 
 @pytest.mark.parametrize("user, allowed", [
-    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM released", "SELECT message_days()", *READS, "SELECT 1 FROM alarm"}),
+    ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM firmware_question", "SELECT 1 FROM released", "SELECT message_days()", *READS,
+               "SELECT 1 FROM alarm"}),
     ("service1", {"SELECT 1 FROM inbox", "SELECT 1 FROM released", "SELECT 1 FROM retention", *READS, "SELECT 1 FROM alarm"}),
     ("auditor1", {"SELECT 1 FROM decision", "SELECT 1 FROM alarm"}),
+    ("firmware1", {"SELECT 1 FROM firmware_question", "DELETE FROM firmware_question"}),
 ])
 def test_what_a_database_user_may_not_do(nodes, user, allowed):
     with psycopg.connect(os.environ["NODE_DB"].replace("node1", user), autocommit=True) as c:
@@ -124,7 +126,8 @@ def test_what_a_database_user_may_not_do(nodes, user, allowed):
                       "DELETE FROM decision", "DELETE FROM message", "UPDATE message SET topic = 'x'", "DROP TABLE message",
                       "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)",
                       *READS, "SELECT 1 FROM alarm", "UPDATE kind SET hold_s = 1e9", "UPDATE fleet SET held = 1", "DELETE FROM alarm",
-                      "UPDATE alarm SET held = false"]
+                      "UPDATE alarm SET held = false", "SELECT 1 FROM firmware_question", "DELETE FROM firmware_question",
+                      "INSERT INTO firmware_question VALUES ('x', '')" if user != "node1" else "TRUNCATE firmware_question"]
         if user != "node1":
             statements += ["INSERT INTO released VALUES ('x')", "DELETE FROM blocked", "UPDATE node SET url = 'x'", "SELECT 1 FROM node",
                            "UPDATE alarm SET closed_at = now()", "DELETE FROM device_kind"]

@@ -35,6 +35,7 @@ device ──────────────────────>  gate
 people. It also says what is missing. [docs/messages.md](docs/messages.md) says how services read what the devices sent, and
 [docs/running.md](docs/running.md) how to set it up: database users, certificates and tokens.
 [docs/limits.md](docs/limits.md) says what happens when a device goes crazy and sends without end.
+[docs/firmware.md](docs/firmware.md) says how a device gets new software through the gateway, piece by piece, and what the service that gives it out must do.
 [docs/health.md](docs/health.md) is about the report in which a device tells how it is, with its modem: what a cloud does with it, what it costs, and why it was decided so.
 
 ## Checking it
@@ -50,6 +51,7 @@ minutes, more the first time.
 | `vulnerabilities` | Known faults in the packages and the image |
 | `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in, crazy and repaired. Not on GitHub: it needs an image that lean-iot-cloud-demo builds |
 | `health` | [The health reports](docs/health.md) of a newer lean-c-iot-client, from a held device and from one in trouble, to whoever monitors. About six minutes. Not on GitHub either: it builds its device from lean-iot-cloud-demo's files |
+| `firmware` | [New software](docs/firmware.md) for lean-c-iot-client's reference firmware, read through the gateway by an emulated board, once while it is held. About a minute. Not on GitHub, for the same reason |
 
 `scripts/check.sh quick` runs the first two, for every save.
 
