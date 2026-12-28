@@ -52,7 +52,8 @@ CREATE ROLE monitoring LOGIN PASSWORD '...';
 GRANT SELECT ON health, alarm, kind, device_kind, retention TO monitoring;
 ```
 
-The payload may be anything, so check it before use. A device that is connected but has sent no report for two hours and a keep-alive is worth a look too.
+The payload may be anything, so check it before use. A device that is connected but has sent no report for two of its `interval_s`, by default two hours, and a keep-alive is worth a look too.
+A device whose application doesn't send the report at all never sends one: look at those that have sent one before.
 
 ## What to know about the database
 

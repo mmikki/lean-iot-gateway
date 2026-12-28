@@ -201,7 +201,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
 | **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
-| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway takes the device's own report, but no device sends it yet |
+| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway takes the device's own report, but no release of the client sends it yet |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 

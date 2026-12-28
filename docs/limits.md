@@ -1,6 +1,6 @@
 # When a device goes crazy
 
-The gateway's part is built and tested. The device's own part of layer 1 isn't. It is S11 in [security.md](security.md#what-is-built-and-what-isnt).
+The gateway's part is built and tested. The device's own report, layer 1, is built in lean-c-iot-client, but in no release yet. It is S11 in [security.md](security.md#what-is-built-and-what-isnt).
 
 ## Why
 
@@ -13,7 +13,7 @@ No single defence is enough. The device's own report may be missing or wrong, ju
 
 | | Layer | What it does | Where |
 |---|---|---|---|
-| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself. **The device's part isn't built** | Device |
+| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself. **In no release of the client yet** | Device |
 | **2** | **Slow down** | However fast a device sends, the gateway takes only so much. Protects the others from the first second | Gateway |
 | **3** | **Alarm** | The device is clearly out of bounds. It goes on working, and somebody looks at it | Gateway |
 | **4** | **Hold, and alarm** | The device is far beyond anything expected. The gateway holds it at once, by itself | Gateway |
@@ -24,7 +24,7 @@ Layers 2 to 5 use only what the gateway itself sees. They work also when the dev
 
 ### 1. The device watches itself
 
-The device sends a small report to `d2c/{serial}/health` every hour, and at once when a problem begins or ends. [health.md](health.md) has its contents, its cost and the reasons. **The device's part isn't built yet.**
+The device sends a small report to `d2c/{serial}/health` every hour, and at once when a problem begins or ends. [health.md](health.md) has its contents, its cost and the reasons. **The client has it since 27 December 2026, but no release does yet.**
 
 - **Work expected against work done** shows a fault long before it is an emergency. Far too much is a device going crazy. Far too little is one that has gone quiet, which no limit finds.
 - **The gateway accepts it from every device, also from a held one:** operations would be blind just when they need it. It stores it like any message and doesn't read it. Monitoring does
@@ -114,7 +114,7 @@ It can't know how large the disk is: watch that as well.
 
 ## What is next
 
-1. **lean-c-iot-client:** [the report](health.md#11-what-is-next), with `health` in its cloud guide and in the policies for AWS IoT Core and Mosquitto; and a limit of its own.
+1. **The device's part:** a test of [the real report](health.md#11-what-is-next) against this gateway, once a release of lean-c-iot-client has it; and a limit of the client's own.
 2. **Firmware questions** are still stored ([B6](compatibility.md#the-back-ends-interface)): that is how the service that answers them learns of them. It needs another way first.
 
 ## Decided
