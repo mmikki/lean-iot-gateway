@@ -24,7 +24,7 @@ markers = ["sensitive"]
 
 # Who may do what, and the gateway's refusal to start without protection.
 [areas.access]
-paths = ["src/access.rs", "src/api.rs", "src/main.rs"]
+paths = ["src/access.rs", "src/api.rs", "src/https.rs", "src/main.rs"]
 markers = ["sensitive"]
 
 # What a held device may do, and how much any device may send.

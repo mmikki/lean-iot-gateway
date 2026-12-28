@@ -13,7 +13,7 @@
 
 ## The services' network
 
-The port for services (`HTTP_PORT`) needs a token, checks its rights, and will [limit its connections](https-port.md). That buys time if somebody gets in. **It isn't a reason to let the network be open.** From inside, an attacker can try the database,
+The port for services (`HTTP_PORT`) needs a token, checks its rights, and [limits its connections](https-port.md). That buys time if somebody gets in. **It isn't a reason to let the network be open.** From inside, an attacker can try the database,
 the secrets and the other services too, and wait there for a token.
 
 ### Closed
@@ -35,8 +35,10 @@ the secrets and the other services too, and wait there for a token.
 | What | Where to see it | What it may mean |
 |---|---|---|
 | A connection to `HTTP_PORT` or the database that the network refused | The network's own log, such as [VPC flow logs](https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html) | **Somebody is looking around. Wake a person** |
-| A call without a valid token, even one | `http_unauthenticated` in `/stats`, and the log | A service with an old token, or somebody trying |
+| A call without a valid token, even one | `http_unauthenticated` in `/stats`. The log says from which address | A service with an old token, or somebody trying |
 | A call without the right for it | `http_forbidden`, and the log | A service that does what isn't its work: a bug, or it is broken into |
+| Connections that never show a token | `http_no_token` in `/stats` | Somebody tries the port, or tries to fill it |
+| A service with too many connections | `http_too_many` in `/stats` | It forgets to close them: a bug |
 | Many releases or holds, or at an odd hour | The table `decision` | A stolen token at work |
 | A node that tries to reach the internet | The network's log | It has probably been broken into |
 | Strange behaviour of a machine or an account | A service made for it, such as [GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/what-is-guardduty.html) | |

@@ -1,17 +1,17 @@
 # A limit on connections to the HTTPS port
 
-**Status: decided on 28 December 2026. Not built yet.** It is S14 in [security.md](security.md#what-is-built-and-what-isnt). Services and other nodes use this port, never devices.
+**Status: decided and built on 28 December 2026.** It is S14 in [security.md](security.md#what-is-built-and-what-isnt). Services and other nodes use this port, never devices.
 
 ## In short
 
-- **Today a stranger on the services' network can stop the whole gateway, without a token.** With 1,010 connections, left half finished, no device and no service could connect.
-- **The proposal:** a connection must show a valid token within 10 seconds. At most 500 may still owe it, and when there are more, the oldest goes. So the port never fills up.
+- **A connection must show a valid token within 10 seconds.** At most 500 may still owe it, and when there are more, the oldest goes. So the port never fills up.
+- **Before, a stranger on the services' network could stop the whole gateway, without a token.** With 1,010 connections, left half finished, no device and no service could connect.
 - **A service that has shown its token** gets 100 connections of its own, so a fault in one can't shut out the others.
 - **The devices' port has a similar hole,** which this doesn't close. It needs [a proposal of its own](#the-devices-port), next.
 
-## What a stranger can do today
+## What a stranger could do before
 
-Measured on a laptop on 28 December 2026, with certificates on both ports as in real use.
+Measured on a laptop on 28 December 2026, before the change, with certificates on both ports as in real use.
 
 **Each connection takes one of the files that the process may have open, and both ports share that number.** Under systemd it is
 [1,024 unless one sets another](https://www.freedesktop.org/software/systemd/man/latest/systemd-system.conf.html#DefaultLimitCPU=). In the containers of our tests it is 524,288. With 1,024:
@@ -22,13 +22,13 @@ Measured on a laptop on 28 December 2026, with certificates on both ports as in 
 | **A stranger holds 1,010 connections, each with half a request and no token** | **No** | **No** |
 | After the stranger has left | Yes | Yes |
 
-That is the worst moment for it: **nobody can hold a device then** (P6 in [security.md](security.md#what-is-protected)). The gateway also wrote some 20 lines a second to its log, all the same.
+That is the worst moment for it: **nobody could hold a device then** (P6 in [security.md](security.md#what-is-protected)). The gateway also wrote some 20 lines a second to its log, all the same.
 
 **A higher number only makes it take longer:** each idle connection also takes 33 KB of memory, so 100,000 of them take 3.3 GB.
 
-**Nothing ends them.** The HTTP library sets no time limit by itself:
+**Nothing ended them.** The HTTP library sets no time limit by itself:
 
-| A connection that | Ends |
+| A connection that | Ended |
 |---|---|
 | Never begins its TLS handshake | After 10 s |
 | Sends a body, but no token | At once |
@@ -37,7 +37,7 @@ That is the worst moment for it: **nobody can hold a device then** (P6 in [secur
 | **Has a token, and sends half a body** | The same |
 | **Got its answer, and stays** | The same |
 
-**It needs no attacker.** A service that forgets to close its connections does the same, by mistake.
+**It needed no attacker.** A service that forgets to close its connections would have done the same, by mistake.
 
 ## The rules
 
@@ -49,8 +49,17 @@ That is the worst moment for it: **nobody can hold a device then** (P6 in [secur
 | **4** | **Every one with a token** | | | A request must be complete within 30 s. An answer that nobody reads is given up after 30 s. Idle, it is closed after 120 s |
 
 **Why the oldest goes, and not the new one waits.** If new ones waited for a place, 50 connections a second would keep all 500 taken, and the services out. That would protect the devices, but not the brake.
-An honest caller needs its place only for a moment: half of the calls took less than 1.3 ms in all, the slowest of 100 took 4.1 ms. One client on the same laptop opened 9,700 connections a second. At that speed the oldest goes
-after 52 ms, calculated, which leaves time for a few round trips in a private network.
+An honest caller needs its place only for a moment: half of the calls took less than 1.3 ms in all, the slowest of 100 took 4.1 ms. So the faster the stranger, the less time it leaves the honest ones, but
+it must be very fast to matter. **Measured with the limits built,** on the same laptop, with 1,024 open files, while strangers did nothing but open new connections:
+
+| Strangers | New connections a second | Calls of a service that failed | Half within | 99% within | A device |
+|---|---|---|---|---|---|
+| None | | 0 of 271 | 4.7 ms | 5.6 ms | Connects |
+| One, no handshake | 17,754 | 0 of 392 | 2.0 ms | 6.3 ms | Connects |
+| Four, no handshake | 8,370 | 0 of 419 | 4.6 ms | 5.5 ms | Connects |
+| Four, handshake and half a request | 2,223 | 0 of 443 | 3.2 ms | 6.1 ms | Connects |
+
+One call took 1.1 s, probably because its first packet was dropped and sent again. At 17,754 a second the oldest goes after 28 ms, calculated. Between far-away computers that could be too short.
 
 **Why nodes have no limit.** They all share one name, and one that is refused can't deliver to devices. Whoever has their token can do far worse.
 
@@ -58,12 +67,12 @@ after 52 ms, calculated, which leaves time for a few round trips in a private ne
 
 **`/ready` needs no token,** so a load balancer's checks fall under rule 1. They take milliseconds. One that keeps its connection must open a new one after 10 s.
 
-## What else changes
+## What else changed
 
-- **The log says from which address a refused call came.** Today it says only that there was one, which doesn't help whoever must find it.
-- **Three numbers in `/stats`,** for an alarm in monitoring: connections now, those closed for want of a token, and those refused because a service had too many.
+- **The log says from which address a refused call came,** or whoever must find it has nothing to go by.
+- **Three numbers in `/stats`,** for an alarm in monitoring: `http_connections` now, `http_no_token` for those closed without having shown one, and `http_too_many` for calls refused because the service had too many connections.
 - **"Too many open files" is logged once a second** at most, with how often it happened.
-- **At its start the gateway warns** if it may open fewer than 4,096 files. [running.md](running.md) gets the rule: one for each device, and 2,000 more.
+- **At its start the gateway warns** if it may open fewer than 4,096 files. [running.md](running.md#open-files) has the rule.
 - **No new setting.** The numbers are fixed, like the 10 s for a device's handshake, until somebody needs others.
 
 ## The other ways
@@ -82,6 +91,7 @@ after 52 ms, calculated, which leaves time for a few round trips in a private ne
 - **It doesn't stop a flood of handshakes.** Each took 0.35 ms of processor time, so some 3,000 a second keep one core busy. Only the network can stop that.
 - **A service with a token can still fill the memory.** A request may have 64 MB: 20 unfinished ones of 20 MB took 400 MB. The 30 seconds end them, but 100 connections are enough for 6 GB. It takes a stolen token or a bad fault.
   A smaller limit needs a look at what services really send.
+- **A token that was removed doesn't end its connections.** Each call is refused from then on, and the connection goes once it is idle for two minutes.
 - **It doesn't help the devices' port.**
 
 ## The devices' port
@@ -95,18 +105,18 @@ After the handshake, a device needs its certificate, so nobody else gets further
 
 **Until then:** allow the gateway many open files, such as 524,288. That much takes 52,000 new connections a second.
 
-## How it would be tested
+## How it is tested
 
-They come first, in `tests/test_https_port.py`:
+| | Where |
+|---|---|
+| With 1,024 open files, a stranger opens 1,100 connections with half a request. A device connects, a service holds a device, and the oldest are gone | [test_https_port.py](../tests/test_https_port.py) |
+| Without a token, a connection ends after 10 s: with no handshake, silent, with half a header, with a byte each second, and after `/ready` | The same |
+| With one, half a request ends after 30 s, and an answer that nobody reads too | The same |
+| A service's 101st connection gets `503`. Another service and another node are served | The same |
+| A connection that is used again after a minute works, also between nodes | The same |
+| An idle one ends after 120 s, and the other limits | [tests.rs](../src/tests.rs), with a clock that jumps |
 
-1. With 1,024 open files, a stranger opens 1,100 connections with half a request. A device connects, and a service holds a device.
-2. Without a token, a connection ends after 10 s: silent, with half a header, with a byte now and then, and after `/ready`.
-3. With a token, half a body ends after 30 s, and an answer that nobody reads too.
-4. A service's 101st connection gets `503`. Another service and another node are served.
-5. A connection that is used again after a minute works, also between nodes.
-6. When all have left, `/stats` counts no connection but its own.
-
-The first four must fail with today's gateway. The fifth passes today, and must go on passing.
+Nine of the eleven tests in `test_https_port.py` failed before the change. The other two are about what must go on working.
 
 ## Decided
 

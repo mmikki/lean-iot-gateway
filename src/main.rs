@@ -5,6 +5,7 @@ mod access;
 mod api;
 mod codec;
 mod device;
+mod https;
 mod limits;
 mod node;
 mod store;
@@ -26,6 +27,12 @@ async fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// How many this process may have open. None if Linux doesn't say, or there is no limit.
+fn open_files() -> Option<u64> {
+    let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
+    limits.lines().find_map(|l| l.strip_prefix("Max open files"))?.split_whitespace().next()?.parse().ok()
 }
 
 async fn run() -> store::Result<()> {
@@ -78,10 +85,8 @@ async fn run() -> store::Result<()> {
     let node = Arc::new(Node::new(store, settings));
     let web = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     let api = api::api(node.clone());
-    match &for_services {
-        Some(c) => drop(tokio::spawn(axum::serve(tls::Https::new(web, c.clone())?, api).into_future())),
-        None => drop(tokio::spawn(axum::serve(web, api).into_future())),
-    }
+    let https = for_services.clone().map(tls::for_services).transpose()?;
+    tokio::spawn(https::serve(web, https, node.clone(), api));
     node.start().await?;
     let mqtt = TcpSocket::new_v4()?; // not TcpListener::bind: its backlog is 1,024
     mqtt.set_reuseaddr(true)?;
@@ -89,6 +94,9 @@ async fn run() -> store::Result<()> {
     let mqtt = mqtt.listen(if rate > 0 { (rate * 9).min(4096) } else { 4096 })?;
     // Before SIGHUP can come: unhandled, it would end the process.
     let mut hup = signal(SignalKind::hangup())?;
+    if let Some(files @ ..4096) = open_files() {
+        eprintln!("warning: it may open only {files} files, and each connection takes one: docs/running.md");
+    }
     eprintln!("ready");
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     loop {
@@ -102,7 +110,7 @@ async fn run() -> store::Result<()> {
                     tokio::spawn(device::serve(node.clone(), device, socket));
                 }
                 Err(e) => {
-                    eprintln!("accepting: {e}");
+                    node.cannot_accept(&e);
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             },

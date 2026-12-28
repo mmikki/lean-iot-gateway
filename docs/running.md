@@ -69,6 +69,8 @@ curl --cacert internal-ca.pem -H @header https://node1.internal:8080/stats     #
 |---|---|
 | `401` | No token, or one that the gateway doesn't know |
 | `403` | The token lacks the right that the answer names. Of a batch, nothing was sent |
+| `503` | The service has 100 connections open already. Use them again, or close them |
+| Closed without an answer | [Too slow](https-port.md#the-rules): 10 s to show a token, 30 s for a whole request, 120 s idle |
 
 ## 4. How much devices may send
 
@@ -102,6 +104,11 @@ gateway keeps the old one and writes why to its log.
 - **The nodes' token:** the same three steps. In the second, change `NODE_TOKEN` on every node.
 - **A token that leaked:** remove its line on every node at once, before anything else. Whoever had it gets `401` from then on. Then look in the table
   `decision` and in the log for what it did.
+
+## Open files
+
+Each connection takes one of the files that the process may have open. **Allow one for each device, and 2,000 more,** better the most that the system gives. Under systemd that is `LimitNOFILE=524288` in the service; without it, there are
+1,024. When they run out, no device can connect. The gateway warns at its start if there are fewer than 4,096.
 
 ## Settings
 

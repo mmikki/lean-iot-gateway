@@ -1,27 +1,34 @@
 //! The HTTP interface: for the back end, and for the other nodes.
 
 use crate::access::{Caller, Right};
+use crate::https::Connection;
 use crate::node::{Down, Node, Outcome};
 use crate::store::{self, Decision};
+use axum::body::to_bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::StatusCode;
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::header::{AUTHORIZATION, CONNECTION, WWW_AUTHENTICATE};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use bytes::Bytes;
+use http_body_util::LengthLimitError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
 type App = State<Arc<Node>>;
 type Who = Extension<Arc<Caller>>;
+type From = Extension<Arc<Connection>>;
 type Failure = (StatusCode, String);
+
+const LONGEST_BODY: usize = 64 << 20;
 
 fn bad(why: impl ToString) -> Failure {
     (StatusCode::BAD_REQUEST, why.to_string())
@@ -44,7 +51,12 @@ struct Order {
     payload_b64: Option<String>,
 }
 
-async fn publish(State(node): App, Extension(caller): Who, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
+async fn publish(
+    State(node): App,
+    Extension(caller): Who,
+    Extension(connection): From,
+    body: Bytes,
+) -> Result<Json<Vec<Outcome>>, Failure> {
     let orders: Vec<Order> = parse(body)?;
     let read = |x: Order| {
         let topic = format!("c2d/{}/{}", x.client, x.topic);
@@ -58,7 +70,7 @@ async fn publish(State(node): App, Extension(caller): Who, body: Bytes) -> Resul
         }
         let right = Right::to_send(&x.topic);
         if !caller.may(right) {
-            return Err(forbidden(&node, &caller, right)); // and nothing of the batch is sent
+            return Err(forbidden(&node, &caller, right, &connection)); // and nothing of the batch is sent
         }
         let payload = match (x.payload_b64, x.payload) {
             (Some(b), _) => BASE64_STANDARD.decode(b).map_err(bad)?,
@@ -151,26 +163,43 @@ async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Fail
     Ok(Json([]))
 }
 
-fn forbidden(node: &Node, caller: &Caller, right: Right) -> Failure {
+fn forbidden(node: &Node, caller: &Caller, right: Right, connection: &Connection) -> Failure {
     node.count("http_forbidden", 1);
-    eprintln!("refused: {} has no right to {}", caller.name, right.name());
+    eprintln!("refused: {} has no right to {}, from {}", caller.name, right.name(), connection.from);
     (StatusCode::FORBIDDEN, format!("this needs the right `{}`", right.name()))
 }
 
-/// Before anything of the body is read.
-async fn check(State((node, right)): State<(Arc<Node>, Option<Right>)>, mut request: Request, next: Next) -> Response {
+/// The token and its right, before anything of the body is read.
+async fn check(
+    State((node, right)): State<(Arc<Node>, Option<Right>)>,
+    Extension(connection): From,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let token = request.headers().get(AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer "));
     let Some(caller) = token.and_then(|t| node.access.find(t)) else {
-        node.unauthenticated();
+        node.unauthenticated(connection.from);
         return (StatusCode::UNAUTHORIZED, [(WWW_AUTHENTICATE, "Bearer")], "this needs a token").into_response();
     };
+    if !node.connections.admit(&connection, &caller) {
+        node.count("http_too_many", 1);
+        return (StatusCode::SERVICE_UNAVAILABLE, [(CONNECTION, "close")], "this service has too many connections")
+            .into_response();
+    }
     if let Some(right) = right
         && !caller.may(right)
     {
-        return forbidden(&node, &caller, right).into_response();
+        return forbidden(&node, &caller, right, &connection).into_response();
     }
     request.extensions_mut().insert(caller);
-    next.run(request).await
+    let (parts, body) = request.into_parts();
+    let body = match to_bytes(body, LONGEST_BODY).await {
+        Ok(body) => body,
+        Err(e) if e.source().is_some_and(|e| e.is::<LengthLimitError>()) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(e) => return bad(e).into_response(),
+    };
+    connection.asked();
+    next.run(Request::from_parts(parts, body.into())).await
 }
 
 /// The back end's side. docs/security.md says why the rights are cut like this.
@@ -200,6 +229,6 @@ pub fn api(node: Arc<Node>) -> Router {
         .route("/internal/deliver", post(deliver).route_layer(with(Right::Node)))
         .route("/internal/taken-over", post(taken_over).route_layer(with(Right::Node)))
         .route("/ready", get(ready)) // for load balancers, which have no token
-        .layer(DefaultBodyLimit::max(64 << 20))
+        .layer(DefaultBodyLimit::max(LONGEST_BODY))
         .with_state(node)
 }

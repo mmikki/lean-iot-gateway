@@ -4,6 +4,7 @@
 use crate::access::Access;
 use crate::codec::Publish;
 use crate::device::Device;
+use crate::https::Connections;
 use crate::limits::{self, Alarm, Limits, Meter, Sent};
 use crate::store::{Raised, Registered, Result, Store, until_done, why};
 use bytes::Bytes;
@@ -18,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -73,8 +75,8 @@ struct State {
     storing: usize,                     // taken from `waiting`, not yet stored
     questions: BTreeMap<String, Bytes>, // for firmware, by client ID, not yet in the database
     counts: BTreeMap<&'static str, usize>,
-    complained: Option<Instant>,      // when it last wrote that somebody had no token
-    silent: HashMap<String, Instant>, // nodes that didn't answer, and until when to leave them alone
+    complaints: HashMap<&'static str, (Option<Instant>, usize)>, // when each was last written, and how many weren't since
+    silent: HashMap<String, Instant>,                            // nodes that didn't answer, and until when to leave them alone
     stopping: bool,
     kinds: HashMap<String, Arc<Limits>>,
     meters: HashMap<String, Arc<Mutex<Meter>>>, // by client ID, also of those that are gone since today
@@ -97,6 +99,7 @@ pub struct Node {
     pub max_qos: u8,
     pub tls: Option<TlsAcceptor>,
     pub access: Access,
+    pub connections: Connections, // of services and other nodes
     http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     state: Mutex<State>,
     buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
@@ -130,6 +133,7 @@ impl Node {
             max_qos,
             tls,
             access,
+            connections: Connections::default(),
             http,
             state,
             buffer,
@@ -178,14 +182,27 @@ impl Node {
         *self.state().counts.entry(what).or_default() += by;
     }
 
-    /// Counted, and written once a second at most: a stranger mustn't fill the log.
-    pub fn unauthenticated(&self) {
+    pub fn unauthenticated(&self, from: IpAddr) {
         self.count("http_unauthenticated", 1);
+        self.complain("token", format_args!("refused: a call without a valid token, from {from}"));
+    }
+
+    /// On either port. Most likely too many files are open.
+    pub fn cannot_accept(&self, e: &std::io::Error) {
+        self.complain("accept", format_args!("can't take a connection: {e}"));
+    }
+
+    /// Written once a second at most for each kind: a stranger mustn't fill the log.
+    fn complain(&self, kind: &'static str, what: std::fmt::Arguments) {
         let (mut s, now) = (self.state(), Instant::now());
-        if s.complained.is_none_or(|t| now - t > Duration::from_secs(1)) {
-            s.complained = Some(now);
-            eprintln!("refused: a call without a valid token");
+        let (last, more) = s.complaints.entry(kind).or_default();
+        if last.is_some_and(|t| now - t < Duration::from_secs(1)) {
+            *more += 1;
+            return;
         }
+        let since = if *more > 0 { format!(" ({more} more since the last such line)") } else { String::new() };
+        (*last, *more) = (Some(now), 0);
+        eprintln!("{what}{since}");
     }
 
     pub fn connected(&self, device: &Arc<Device>) {
@@ -648,6 +665,7 @@ impl Node {
         let s = self.state();
         let mut stats = json!({
             "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
+            "http_connections": self.connections.open(),
             "waiting_bytes": self.buffer_size - self.buffer.available_permits(),
             "rss": number(statm.split_whitespace().nth(1)) * 4096, "cpu_s": cpu as f64 / 100.0,
         });

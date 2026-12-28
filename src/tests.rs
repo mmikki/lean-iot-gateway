@@ -2,6 +2,7 @@
 
 use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
+use crate::https::{Connection, Connections, EACH_SERVICE, STRANGERS};
 use crate::limits::{self, Cause, Limits, Meter, Sent};
 use crate::tls;
 use bytes::{Bytes, BytesMut};
@@ -403,4 +404,59 @@ fn random_input() {
         }
     }
     println!("{n} inputs");
+}
+
+/// The limits on the HTTPS port. The clock stands still, and jumps when everybody sleeps.
+async fn closes_after(c: &Connection) -> Option<u64> {
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(1000), c.overdue()).await.ok().map(|_| start.elapsed().as_secs())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_has_so_much_time() {
+    let callers = parse(&format!("monitoring {} observe", "0".repeat(64))).unwrap();
+    let (all, monitoring) = (Connections::default(), callers.values().next().unwrap());
+    let c = all.enter([127, 0, 0, 1].into());
+    tokio::time::advance(Duration::from_secs(4)).await;
+    c.took(); // an answer without a token gives no more time
+    c.stuck();
+    assert_eq!(closes_after(&c).await, Some(6));
+    let c = all.enter([127, 0, 0, 1].into());
+    assert!(all.admit(&c, monitoring));
+    assert_eq!(closes_after(&c).await, Some(30)); // for the rest of the request
+    c.asked();
+    assert_eq!(closes_after(&c).await, None); // while we work on it
+    c.took();
+    assert_eq!(closes_after(&c).await, Some(120)); // idle
+    c.stuck();
+    tokio::time::advance(Duration::from_secs(20)).await;
+    c.stuck(); // still
+    assert_eq!(closes_after(&c).await, Some(10));
+    c.took(); // it reads on
+    assert_eq!(closes_after(&c).await, Some(120));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_oldest_stranger_goes_and_a_service_has_its_share() {
+    let line = |name, digit: &str, right| format!("{name} {} {right}\n", digit.repeat(64));
+    let callers = parse(&(line("one", "1", "read") + &line("two", "2", "read") + &line("nodes", "3", "node"))).unwrap();
+    let [one, two, nodes] = ["one", "two", "nodes"].map(|n| callers.values().find(|c| c.name == n).unwrap().clone());
+    let all = Connections::default();
+    let new = || all.enter([127, 0, 0, 1].into());
+    let mut strangers: Vec<_> = (0..STRANGERS).map(|_| new()).collect();
+    assert_eq!(closes_after(&strangers[0]).await, Some(10));
+    strangers.push(new());
+    assert_eq!(closes_after(&strangers[0]).await, Some(0));
+    assert!(!all.admit(&strangers[0], &one)); // too late
+    strangers.iter().for_each(|c| all.leave(c));
+    assert_eq!(all.open(), 0);
+
+    let of_one: Vec<_> = (0..EACH_SERVICE).map(|_| new()).collect();
+    assert!(of_one.iter().all(|c| all.admit(c, &one)));
+    let late = new();
+    assert!(!all.admit(&late, &one) && all.admit(&of_one[0], &one)); // it was let in already
+    assert!(all.admit(&new(), &two));
+    assert!((0..EACH_SERVICE + 1).all(|_| all.admit(&new(), &nodes)));
+    all.leave(&of_one[0]);
+    assert!(all.admit(&late, &one));
 }
