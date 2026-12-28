@@ -80,6 +80,7 @@ To see the whole set work together, start with
 | [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client) | The client in the device. It decides what the gateway must do |
 | [lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo) | A whole demo cloud with EMQX as its broker: the back end that this gateway doesn't have. Not for production |
 | [tiny-test-harness](https://github.com/mmikki/tiny-test-harness) | Tests embedded applications from the outside, against faulty networks and servers |
+| [tls-handshake-lab](https://github.com/mmikki/tls-handshake-lab) | Learn TLS by running real handshakes and seeing inside them |
 
 ## Contributing, security and licence
 

@@ -14,9 +14,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 FROM docker.io/library/python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS tests
 COPY tests/requirements.txt /tmp/
 RUN pip install --no-cache-dir --root-user-action=ignore -r /tmp/requirements.txt
-# For tests/test_protocol.py: version 0.19.1, by its commit.
+# For tests/test_protocol.py: version 0.22.0, by its commit.
 RUN pip install --no-cache-dir --root-user-action=ignore --no-deps \
-    https://github.com/mmikki/tiny-test-harness/archive/4a28edbb7ef4ba12206110b07fd120b58ca94ad18d47541fd5bf05828122b6f1.tar.gz && \
+    https://github.com/mmikki/tiny-test-harness/archive/424d2ef08243e63a46601a236563be8c6f6c89c4aa3dc6c5543f5815a7eb23aa.tar.gz && \
     pip uninstall -y -q --root-user-action=ignore pip       # nothing here needs it, and it has faults of its own to keep updated
 WORKDIR /app
 COPY --from=rust /out/ /usr/local/bin/
