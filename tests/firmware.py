@@ -1,6 +1,7 @@
 """The client's real reference firmware, on an emulated board, updates itself through the gateway: docs/firmware.md. scripts/check.sh firmware
 runs it. Once while it is held, as its update may be its repair. Then released, and the service that answers goes away in the middle."""
 
+import base64
 import json
 import os
 import threading
@@ -13,22 +14,19 @@ UPDATE_S = 120                  # to read it, restart, and be sure of it
 
 
 class Service:
-    """Answers the questions as docs/firmware.md says, with a database user and a right for that alone."""
+    """Answers the questions as docs/firmware.md says, with a token for that alone."""
 
     def __init__(self, node):
         self.node, self.away, self.asked, self.refused = node, False, [], 0
         self.ordered = None                                         # the version that the device shall take
-        self.db = psycopg.connect(os.environ["NODE_DB"].replace("node1", "firmware1"), autocommit=True)
         self.token = {"Authorization": "Bearer " + (KEYS / "access/firmware").read_text().strip()}
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
         while True:
-            taken = [] if self.away else self.db.execute("""DELETE FROM firmware_question WHERE client_id IN (
-                SELECT client_id FROM firmware_question ORDER BY asked_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
-                RETURNING client_id, question""").fetchall()
-            for client, question in taken:
-                self.answer(client, json.loads(question))
+            taken = [] if self.away else self.node.ask("POST", "/firmware/questions", b"", self.token)
+            for q in taken:
+                self.answer(q["client"], json.loads(base64.b64decode(q["question_b64"])))
             if not taken:
                 time.sleep(0.02)
 
@@ -74,7 +72,8 @@ def away():
     time.sleep(1)
     before = len(service.asked)
     time.sleep(8)
-    waiting = service.db.execute("SELECT count(*) FROM firmware_question").fetchone()[0]
+    with psycopg.connect(os.environ["DB"]) as db:
+        waiting = db.execute("SELECT count(*) FROM firmware_question").fetchone()[0]
     check(len(service.asked) == before and waiting == 1, "the service is away. The device asks again, and one question waits")
     service.away = False
 

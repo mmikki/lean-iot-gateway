@@ -71,9 +71,10 @@ def test_a_wrong_limit(nodes, limit):
 
 
 def test_who_has_a_device(nodes, name):
-    assert ask(nodes[0], f"/clients/{name}") == (200, {"client": name, "node": None})
+    known = {"client": name, "released": True, "blocked": False, "kind": "default"}
+    assert ask(nodes[0], f"/clients/{name}") == (200, {**known, "node": None})
     d = Raw(nodes[1].mqtt, name)
-    assert ask(nodes[0], f"/clients/{name}") == (200, {"client": name, "node": f"http://127.0.0.1:{nodes[1].http}"})
+    assert ask(nodes[0], f"/clients/{name}") == (200, {**known, "node": f"http://127.0.0.1:{nodes[1].http}"})
     d.s.sendall(b"\xe0\0")                           # DISCONNECT
     wait_for(lambda: ask(nodes[0], f"/clients/{name}")[1]["node"] is None, what="goodbye")
 

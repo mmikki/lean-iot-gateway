@@ -1,6 +1,6 @@
 -- Needs PostgreSQL 18: src/store.rs uses RETURNING old.*.
--- Run by `lean-iot-gateway create-tables`, as the tables' owner. The gateway and the services use other users,
--- each in one of the roles at the end. docs/security.md says why.
+-- Run by `lean-iot-gateway create-tables`, as the tables' owner. The nodes use another user, in the role at the end. Nobody else has one:
+-- services read through the gateway. docs/service-access.md says why.
 
 DO $$ BEGIN
     IF (SELECT relkind FROM pg_class WHERE oid = to_regclass('public.message')) = 'r' THEN
@@ -9,7 +9,7 @@ DO $$ BEGIN
 END $$;
 
 -- What the devices sent, with a part for each day (UTC): a day goes away at once, and gives its space back.
--- Services read the view `inbox`, not this: docs/messages.md.
+-- Services read them with GET /inbox: docs/messages.md.
 CREATE TABLE IF NOT EXISTS message (
     -- The order for reading. IDs alone won't do: a lower ID can be committed after a higher one was read.
     txid        xid8        NOT NULL DEFAULT pg_current_xact_id(),
@@ -56,9 +56,10 @@ BEGIN
         EXECUTE format('ALTER TABLE public.message ATTACH PARTITION public.%I FOR VALUES FROM (%L) TO (%L)',
             part, day::timestamp AT TIME ZONE 'UTC', (day + 1)::timestamp AT TIME ZONE 'UTC');
     END LOOP;
+    -- Names are compared as text. Making dates of them fails if the database does it before it has left out the other tables.
     FOR part IN
         SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'public.message'::regclass
-            AND to_date(right(c.relname, 8), 'YYYYMMDD') < today - (SELECT days FROM public.retention) ORDER BY 1
+            AND right(c.relname, 8) < to_char(today - (SELECT days FROM public.retention), 'YYYYMMDD') ORDER BY 1
     LOOP
         BEGIN
             EXECUTE format('SELECT txid, id FROM public.%I ORDER BY txid DESC, id DESC LIMIT 1', part) INTO last;
@@ -73,14 +74,9 @@ END $$;
 REVOKE EXECUTE ON FUNCTION message_days() FROM PUBLIC;
 SELECT message_days();
 
--- What services read: docs/messages.md. Its columns stay, whatever happens to the table.
--- Below xmin every transaction has ended, so nothing can appear behind a reader.
-CREATE OR REPLACE VIEW inbox AS
-    SELECT txid, id, client_id, topic, payload, received_at FROM message WHERE txid < pg_snapshot_xmin(pg_current_snapshot());
-
 -- Devices that ask for a piece of their new software (d2c/{serial}/fw/get), and wait for the answer: docs/firmware.md. The service that
--- answers takes the rows away. A device asks for one piece at a time, and again if no answer comes. So there is one row for each, and
--- UNLOGGED: after a crash of the database it is empty, which does no harm.
+-- answers takes them, and the rows are deleted. A device asks for one piece at a time, and again if no answer comes. So there is one row
+-- for each, and UNLOGGED: after a crash of the database it is empty, which does no harm.
 CREATE UNLOGGED TABLE IF NOT EXISTS firmware_question (
     client_id text PRIMARY KEY,
     question  bytea       NOT NULL,
@@ -175,24 +171,37 @@ CREATE TABLE IF NOT EXISTS decision (
 );
 CREATE INDEX IF NOT EXISTS decision_client ON decision (client_id, id DESC);
 
--- The administrator makes the users, with their passwords, and puts each in one of these:
+-- The administrator makes the nodes' user, with its password, and puts it in this role:
 --     CREATE ROLE node1 LOGIN PASSWORD '...' IN ROLE lean_gateway;
 DO $$
-DECLARE r text;
+DECLARE
+    r        text;
+    database text := current_database();
 BEGIN
-    FOREACH r IN ARRAY ARRAY['lean_gateway', 'lean_backend', 'lean_firmware', 'lean_auditor'] LOOP
-        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lean_gateway') THEN CREATE ROLE lean_gateway NOLOGIN; END IF;
+    -- Nobody else connects. Whoever can, also without any right to the tables, can stop the gateway: docs/service-access.md.
+    IF (SELECT pg_has_role(datdba, 'USAGE') FROM pg_database WHERE datname = database) THEN
+        EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', database);
+        EXECUTE format('GRANT CONNECT ON DATABASE %I TO lean_gateway', database);
+    END IF;
+    -- Until 28 December 2026 services had users in these. A view that somebody has made of `inbox` must go first, by hand.
+    DROP VIEW IF EXISTS inbox;
+    FOREACH r IN ARRAY ARRAY['lean_backend', 'lean_firmware', 'lean_auditor'] LOOP
+        CONTINUE WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r);
+        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', r);
+        BEGIN
+            EXECUTE format('DROP ROLE %I', r);
+        EXCEPTION WHEN dependent_objects_still_exist OR insufficient_privilege THEN
+            RAISE WARNING 'the role % is still there, without rights here: %', r, SQLERRM;
+        END;
     END LOOP;
 END $$;
 GRANT SELECT, INSERT ON message TO lean_gateway;
-GRANT SELECT, INSERT, UPDATE ON firmware_question TO lean_gateway;
+GRANT SELECT, INSERT, UPDATE, DELETE ON firmware_question TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
 GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE (closed_at, closed_by) ON alarm TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_kind TO lean_gateway;
-GRANT SELECT ON kind, fleet TO lean_gateway;                    -- a node can't raise a limit
-GRANT INSERT ON decision TO lean_gateway;                       -- it can add to the record, not change or read it
+GRANT SELECT ON kind, fleet, retention TO lean_gateway;         -- a node can't raise a limit
+GRANT SELECT, INSERT ON decision TO lean_gateway;               -- it can add to the record, not change it
 GRANT EXECUTE ON FUNCTION message_days() TO lean_gateway;
-GRANT SELECT ON inbox, retention, released, blocked, alarm, kind, device_kind, fleet TO lean_backend;    -- to change something, it asks the gateway
-GRANT SELECT, DELETE, UPDATE (asked_at) ON firmware_question TO lean_firmware;      -- and nothing else. UPDATE: or it couldn't lock a row
-GRANT SELECT ON decision, alarm TO lean_auditor;

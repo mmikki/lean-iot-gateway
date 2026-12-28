@@ -1,5 +1,5 @@
 """The first milestone's test (docs/compatibility.md): one life of a real device, on two gateway nodes behind a load balancer that
-passes the TLS through. This is the back end, which reads the view `inbox` and calls either node. scripts/check.sh real-client runs it.
+passes the TLS through. This is the back end, which reads and calls through either node. scripts/check.sh real-client runs it.
 
 The device's log says what it believes: each acknowledgement, and how long it waits. The database says what is true."""
 

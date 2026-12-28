@@ -5,7 +5,7 @@ import secrets
 import sys
 from pathlib import Path
 
-RIGHTS = ["observe", "read", "register", "configure", "command", "firmware", "maintain", "restrict", "release"]
+RIGHTS = ["observe", "read", "register", "configure", "command", "firmware", "maintain", "restrict", "release", "audit"]
 
 
 def line(name, token, *rights):
@@ -17,7 +17,7 @@ def make(home: Path) -> dict[str, str]:
     tokens = {name: secrets.token_urlsafe(32) for name in [*RIGHTS, "node", "everything"]}
     lines = [line(name, token, *(RIGHTS if name == "everything" else [name])) for name, token in tokens.items()]
     (home / "tokens").write_text("# name, hash, rights\n\n" + "".join(lines))
-    for name in ("node", "firmware", "everything"):
+    for name in ("node", "firmware", "observe", "everything"):
         (home / name).write_text(tokens[name] + "\n")
     return tokens
 

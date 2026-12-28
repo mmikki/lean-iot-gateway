@@ -52,6 +52,8 @@ def test_the_hold_stays_until_the_alarm_is_closed(nodes, qos1, db, device, store
     assert post(nodes[0], "/alarms/close", [a["id"], 0, a["id"]], "release") == [True, False, True]
     assert post(nodes[0], "/alarms/close", [a["id"]]) == [False]
     assert db.execute("SELECT closed_by FROM alarm WHERE id = %s", (a["id"],)).fetchone() == ("release",)
+    record = db.execute("SELECT caller, what FROM decision WHERE client_id = %s ORDER BY id DESC LIMIT 1", (name,))
+    assert record.fetchone() == ("release", "close: flood")
     assert nodes[0].publish((name, "cmd", "x")) == ["held"] and alarms(nodes[0], name) == []       # closing releases nobody
     nodes[0].call("PUT", f"/released/{name}")
     assert nodes[0].publish((name, "cmd", "x")) == ["sent"]

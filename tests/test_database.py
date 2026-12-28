@@ -90,7 +90,7 @@ def test_a_false_database_later(show, home, db):
 
     def answers():
         try:
-            return g.get("/clients/x") == {"client": "x", "node": None}
+            return g.get("/clients/x")["client"] == "x"
         except urllib.error.HTTPError as e:
             assert e.code == 500
             return False

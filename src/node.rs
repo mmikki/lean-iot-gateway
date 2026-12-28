@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 const BATCH: usize = 5_000; // messages stored at once
 const BATCH_BYTES: usize = 8 << 20; // so that a slow database gets them done before its time limit
-const QUESTION: usize = 1024; // bytes: ten times what a question for firmware takes
+pub const QUESTION: usize = 1024; // bytes: ten times what a question for firmware takes
 const OVERHEAD: usize = 256; // what a message takes besides its topic and payload
 const PEER_TIMEOUT: Duration = Duration::from_secs(1); // a node this slow is as good as gone, and everyone waits for it
 const PEER_AVOID: Duration = Duration::from_secs(6);

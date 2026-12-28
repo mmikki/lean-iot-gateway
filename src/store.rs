@@ -42,11 +42,26 @@ type Args<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 pub struct Store(Pool);
 
+/// How many messages to look at for a service that may read only some topics.
+const LOOK_AT: i64 = 10_000;
+
 pub struct Registered {
     pub replaced: Vec<(String, Uuid)>, // the (URL, epoch) of every connection this replaces
     pub blocked: HashSet<String>,
     pub released: HashSet<String>,
     pub kinds: HashMap<String, String>,
+}
+
+/// A message's place in the order in which services read.
+pub type Place = (u64, i64);
+
+/// What comes after a place: docs/messages.md.
+pub struct Inbox {
+    pub messages: Vec<(Place, String, String, Vec<u8>, String)>,
+    pub next: Place,
+    pub more: bool,
+    pub missed: bool, // some were deleted before the service came
+    pub ahead: bool,  // the place is from another database
 }
 
 /// An alarm about one device.
@@ -138,7 +153,9 @@ impl Store {
         }
         // A node that freezes while storing keeps its transaction open, and whoever
         // reads messages in order must wait for that: so limit it.
-        config.options("-c transaction_timeout=5s");
+        // All that is long is read in the order of an index, and only as much as was asked for. A wrong guess of the database about how
+        // much there is would make it read everything and sort it, each time, just when a service is far behind.
+        config.options("-c transaction_timeout=5s -c enable_sort=off");
         let manager = match ca {
             Some(file) => Manager::new(config, MakeRustlsConnect::new(crate::tls::client(file)?)),
             None => Manager::new(config, NoTls),
@@ -173,12 +190,13 @@ impl Store {
         Ok(once!(self, |c| c.query_one(sql, &[]).await?)?.get(0))
     }
 
-    pub async fn create_tables(dsn: &str, insecure: bool) -> Result<()> {
+    pub async fn create_tables(dsn: &str, insecure: bool) -> Result<Store> {
         let store = Store::connect(dsn, insecure)?;
         transaction!(store, |t| {
             t.batch_execute("SELECT pg_advisory_xact_lock(1)").await?; // if two do it at the same time
             t.batch_execute(include_str!("../schema.sql")).await?
-        })
+        })?;
+        Ok(store)
     }
 
     async fn execute(&self, sql: &str, args: Args<'_>) -> Result<u64> {
@@ -215,6 +233,90 @@ impl Store {
             WHERE n = 1 OR size <= $3 ORDER BY id DESC";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&client, &limit, &bytes]).await?)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+    }
+
+    /// The place of the newest message that can be read.
+    pub async fn inbox_end(&self) -> Result<Place> {
+        let sql = "SELECT txid::text, id FROM message WHERE txid < pg_snapshot_xmin(pg_current_snapshot()) ORDER BY txid DESC, id DESC LIMIT 1";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[]).await?)?;
+        rows.first().map_or(Ok((0, 0)), |r| Ok((r.get::<_, &str>(0).parse()?, r.get(1))))
+    }
+
+    /// The next messages in the order of (txid, id), of these topics or of all. IDs alone won't do: a lower one can be committed after
+    /// a higher one was read. Below xmin every transaction has ended, so nothing can appear behind a reader.
+    pub async fn inbox(&self, after: Place, topics: Option<&[&str]>, limit: i64, bytes: i64) -> Result<Inbox> {
+        // Whoever may read few of them must get past the others, and not look at all of them at once.
+        let look = if topics.is_some() { LOOK_AT.max(limit) } else { limit };
+        let sql = "WITH seen AS MATERIALIZED (
+                SELECT txid, id, client_id, topic, received_at,
+                    CASE WHEN $4::text[] IS NULL OR split_part(topic, '/', 3) = ANY($4) THEN payload END AS payload
+                FROM message WHERE txid < pg_snapshot_xmin(pg_current_snapshot()) AND (txid, id) > ($1::text::xid8, $2)
+                ORDER BY txid, id LIMIT $3),
+            good AS (
+                SELECT *, row_number() OVER place AS n, sum(octet_length(topic) + octet_length(payload)) OVER place AS size
+                FROM (SELECT * FROM seen WHERE payload IS NOT NULL ORDER BY txid, id LIMIT $5) AS good
+                WINDOW place AS (ORDER BY txid, id))
+            SELECT (SELECT count(*) FROM seen), (SELECT txid::text FROM seen ORDER BY txid DESC, id DESC LIMIT 1),
+                (SELECT id FROM seen ORDER BY txid DESC, id DESC LIMIT 1), (SELECT count(*) FROM good),
+                (SELECT (lost_txid, lost_id) > ($1::text::xid8, $2) FROM retention), $1::text::xid8 >= pg_snapshot_xmax(pg_current_snapshot()),
+                good.txid::text, good.id, client_id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+            FROM (SELECT) AS one LEFT JOIN good ON n = 1 OR size <= $6 ORDER BY good.txid, good.id";
+        let args: Args = &[&after.0.to_string(), &after.1, &look, &topics, &limit, &bytes];
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, args).await?)?;
+        let head = &rows[0]; // there is always one
+        let (seen, good): (i64, i64) = (head.get(0), head.get(3));
+        let mut messages = Vec::new();
+        for r in &rows {
+            if let Some(txid) = r.get::<_, Option<&str>>(6) {
+                messages.push(((txid.parse()?, r.get(7)), r.get(8), r.get(9), r.get(10), r.get(11)));
+            }
+        }
+        let cut = messages.len() < good as usize || good == limit;
+        let next = match (messages.last(), head.get::<_, Option<&str>>(1)) {
+            (Some(last), _) if cut => last.0,
+            (_, Some(txid)) => (txid.parse()?, head.get(2)),
+            _ => after,
+        };
+        let missed = after != (0, 0) && head.get(4);
+        Ok(Inbox { messages, next, more: cut || seen == look, missed, ahead: head.get(5) })
+    }
+
+    /// Questions for firmware, the oldest first. They are gone then: a device asks again if no answer comes.
+    pub async fn take_questions(&self, limit: i64) -> Result<Vec<(String, Vec<u8>, String)>> {
+        let sql = "DELETE FROM firmware_question WHERE client_id IN (
+                SELECT client_id FROM firmware_question ORDER BY asked_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+            RETURNING client_id, question, to_char(asked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&limit]).await?)?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+    }
+
+    /// Whether it is released, whether it is shut out, and its kind.
+    pub async fn about(&self, client: &str) -> Result<(bool, bool, String)> {
+        let sql =
+            "SELECT EXISTS (SELECT 1 FROM released WHERE client_id = $1), EXISTS (SELECT 1 FROM blocked WHERE client_id = $1),
+            coalesce((SELECT kind FROM device_kind WHERE client_id = $1), 'default')";
+        let r = once!(self, |c| c.query_one(&c.prepare_cached(sql).await?, &[&client]).await?)?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    }
+
+    /// The record after this one, as JSON. A node's transaction ends within 5 seconds, and the ID is taken in it. So once a row is older
+    /// than 10, no earlier one can still appear.
+    pub async fn decisions(&self, after: i64, limit: i64) -> Result<Vec<String>> {
+        let sql = "SELECT json_build_object('id', id, 'at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+            'caller', caller, 'what', what, 'client', client_id)::text
+            FROM decision WHERE id > $1 AND at < now() - interval '10 seconds' ORDER BY id LIMIT $2";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&after, &limit]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Who else can connect to this database server, besides the tables' owner. Also to another database on it: locks, transaction numbers
+    /// and connections are the whole server's, so any of them can stop the gateway: docs/service-access.md.
+    pub async fn others(&self) -> Result<Vec<String>> {
+        let sql = "SELECT rolname::text FROM pg_roles AS r WHERE rolcanlogin AND NOT rolsuper AND NOT pg_has_role(oid, 'lean_gateway', 'MEMBER')
+            AND EXISTS (SELECT 1 FROM pg_database WHERE datallowconn AND has_database_privilege(r.oid, datname, 'CONNECT'))
+            AND oid <> (SELECT relowner FROM pg_class WHERE oid = 'decision'::regclass) ORDER BY 1";
+        let rows = once!(self, |c| c.query(sql, &[]).await?)?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     /// Makes the node the owner of these clients.
@@ -387,10 +489,10 @@ impl Store {
             crazy AS (SELECT count(DISTINCT client_id)::float8 AS n FROM alarm WHERE held AND at > now() - interval '1 hour'
                 AND at > coalesce((SELECT max(closed_at) FROM alarm WHERE client_id = '' AND cause = 'fleet'), '-infinity')),
             most AS (SELECT greatest(held, held_percent / 100 * (SELECT count(*) FROM session)) AS n FROM f),
-            part AS (SELECT to_date(right(relname, 8), 'YYYYMMDD') = (now() AT TIME ZONE 'UTC')::date AS today,
+            part AS (SELECT right(relname, 8) = to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD') AS today,
                 pg_total_relation_size(c.oid)::float8 AS size
                 FROM pg_inherits JOIN pg_class c ON c.oid = inhrelid WHERE inhparent = 'message'::regclass
-                AND to_date(right(relname, 8), 'YYYYMMDD') <= (now() AT TIME ZONE 'UTC')::date),
+                AND right(relname, 8) <= to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD')),
             size AS (SELECT max(size) FILTER (WHERE today) AS today, max(size) FILTER (WHERE NOT today) AS before FROM part),
             problem AS (SELECT 'fleet' AS cause, crazy.n AS seen, most.n AS allowed FROM crazy, most WHERE crazy.n >= most.n
                 UNION ALL SELECT 'growth', today, greatest(before * growth, growth_bytes) FROM size, f
@@ -413,7 +515,10 @@ impl Store {
 
     /// Returns those that were open. It doesn't release anybody.
     pub async fn close_alarms(&self, caller: &str, ids: &[i64]) -> Result<HashSet<i64>> {
-        let sql = "UPDATE alarm SET closed_at = now(), closed_by = $1 WHERE id = ANY($2) AND closed_at IS NULL RETURNING id";
+        let sql = "WITH closed AS (UPDATE alarm SET closed_at = now(), closed_by = $1 WHERE id = ANY($2) AND closed_at IS NULL
+                RETURNING id, client_id, cause),
+            done AS (INSERT INTO decision (caller, what, client_id) SELECT $1, 'close: ' || cause, client_id FROM closed)
+            SELECT id FROM closed";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&caller, &ids]).await?)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }

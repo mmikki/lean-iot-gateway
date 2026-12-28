@@ -24,7 +24,7 @@ the secrets and the other services too, and wait there for a token.
 | **2** | Never from the internet, an office or a VPN. People use the back end's portal | A laptop is broken into more easily than a server |
 | **3** | Nothing else runs in that network: no tests, no company website | Their faults would become yours |
 | **4** | The nodes have no way out to the internet, only to the database and each other | A program that was broken into can't fetch tools or send data out |
-| **5** | The database takes connections only from the nodes and the services | Whoever can write there [needs no token](security.md#if-one-part-is-broken-into) |
+| **5** | The database takes connections only from the nodes. Services [read through them](service-access.md) | Whoever can write there [needs no token](security.md#if-one-part-is-broken-into) |
 | **6** | Administrators come in through the platform's own access, for a limited time, and recorded | An open SSH port is the usual way in |
 | **7** | If services must call from outside that network, tokens aren't enough: [use certificates](security.md#why-tokens-and-where-not) | |
 
@@ -41,7 +41,8 @@ the secrets and the other services too, and wait there for a token.
 | A service with too many connections | `http_too_many` in `/stats` | It forgets to close them: a bug |
 | A service that sends or asks for too much at once | `http_waited` in `/stats`. `http_waited_in_vain`: calls that failed for it | [Large batches one after another](request-memory.md), or a bug |
 | Much that waits for devices | `down_waiting_bytes` and `down_congested` in `/stats` | [Many devices don't read](slow-devices.md): a network that is away. Or a service that sends without waiting for replies |
-| Many releases or holds, or at an odd hour | The table `decision` | A stolen token at work |
+| Many releases or holds, or at an odd hour | [The record](running.md#who-decided-what) | A stolen token at work |
+| `these database users can stop the gateway` | A node's log, at its start | Somebody has made a database user [who shouldn't be there](service-access.md) |
 | A node that tries to reach the internet | The network's log | It has probably been broken into |
 | Strange behaviour of a machine or an account | A service made for it, such as [GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/what-is-guardduty.html) | |
 

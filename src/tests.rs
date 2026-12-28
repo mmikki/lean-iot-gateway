@@ -310,6 +310,28 @@ fn rights_to_send() {
     }
 }
 
+/// Which topics each right reads: the answers to what it sends. A right that sends other things reads nothing.
+#[test]
+fn rights_to_read() {
+    let reads = |rights: &str| {
+        let callers = parse(&format!("x {} {rights}", "ab".repeat(32))).unwrap();
+        callers.into_values().next().unwrap().reads()
+    };
+    let (settings, all) = (vec!["register", "cfg", "config"], vec!["register", "cfg", "config", "health"]);
+    for (rights, topics) in [
+        ("read", None),
+        ("observe,read", None),
+        ("register", Some(settings.clone())),
+        ("configure", Some(settings.clone())),
+        ("register,configure", Some(settings)),
+        ("observe", Some(vec!["health"])),
+        ("observe,configure", Some(all)),
+        ("command,maintain,firmware,restrict,release,audit", Some(vec![])),
+    ] {
+        assert_eq!(reads(rights), topics, "{rights}");
+    }
+}
+
 /// One mistake, and none of the file counts. The error never shows the line, which may hold a token.
 #[test]
 fn a_file_of_tokens() {
