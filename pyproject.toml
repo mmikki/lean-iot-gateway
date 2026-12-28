@@ -1,7 +1,7 @@
 # The tests only: the gateway is Rust.
 [tool.ruff]
 line-length = 152
-target-version = "py313"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "UP"]

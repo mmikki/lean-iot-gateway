@@ -1,5 +1,5 @@
 # What the tests use directly. requirements.txt has the exact versions of these and all that they need. To update it:
-#   podman run --rm -v "$PWD/tests:/w:z" -w /w docker.io/library/python:3.13-slim sh -c \
+#   podman run --rm -v "$PWD/tests:/w:z" -w /w docker.io/library/python:3.15-slim sh -c \
 #     'pip install -q uv && uv pip compile --upgrade --universal --generate-hashes --no-header -o requirements.txt requirements.in'
 cryptography
 h11             # needed by tiny-test-harness, which the Containerfile installs
