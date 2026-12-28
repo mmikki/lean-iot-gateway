@@ -127,6 +127,13 @@ async fn talk(node: Arc<Node>, device: Arc<Device>, mut socket: impl AsyncRead +
     node.gone(&device);
 }
 
+/// Nothing is read meanwhile, so the device has to wait too. A sleep of zero isn't free: it takes until the next millisecond.
+async fn pause(wait: Duration) {
+    if !wait.is_zero() {
+        sleep(wait).await;
+    }
+}
+
 /// Waits until a whole packet is in the buffer.
 async fn next(from: &mut (impl AsyncRead + Unpin), buffer: &mut BytesMut, end: Instant) -> Result<(u8, Bytes), End> {
     loop {
@@ -258,7 +265,7 @@ impl Device {
             };
             let (wait, drop) = node.sent(self, size, what, &p.topic);
             self.publish(node, i, p, drop).await?;
-            sleep(wait).await; // nothing is read meanwhile, so the device has to wait too
+            pause(wait).await;
             return Ok(());
         }
         let (wait, _) = node.sent(self, size, Sent::Other, "");
@@ -279,7 +286,7 @@ impl Device {
             m::DISCONNECT => return Err(End::Over),
             _ => return Err(End::Because(0x82)),
         }
-        sleep(wait).await;
+        pause(wait).await;
         Ok(())
     }
 

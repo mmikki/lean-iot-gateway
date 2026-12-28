@@ -4,11 +4,20 @@ import signal
 import time
 
 import mqtt as m
+import pytest
 from conftest import Gateway, Raw, wait_for
 
 
-def test_a_killed_node(nodes, name):
-    c = Gateway(18833, 18083)
+@pytest.fixture
+def c(nodes):
+    """A node for the test to stop. If the test fails before that, it ends here, or the next one couldn't have its ports."""
+    g = Gateway(18833, 18083)
+    yield g
+    if g.p.poll() is None:
+        g.stop(signal.SIGKILL)
+
+
+def test_a_killed_node(c, nodes, name):
     d = Raw(c.mqtt, name)
     assert nodes[0].publish((name, "t", "x")) == ["sent"]
     assert d.read()[0] == m.PUBLISH         # before the kill: "sent" is only on its way, and dies with the node
@@ -20,8 +29,7 @@ def test_a_killed_node(nodes, name):
     assert d.read()[0] == m.PUBLISH
 
 
-def test_a_stopped_node_loses_nothing_it_took(db, name):
-    c = Gateway(18833, 18083)
+def test_a_stopped_node_loses_nothing_it_took(c, db, name):
     d = Raw(c.mqtt, name)
     for i in range(5000):
         d.publish(f"d2c/{name}/x", str(i).encode())
@@ -32,8 +40,7 @@ def test_a_stopped_node_loses_nothing_it_took(db, name):
     assert not db.execute("SELECT 1 FROM session WHERE client_id = %s", (name,)).fetchone()
 
 
-def test_a_stopping_node_waits_for_a_slow_database(db, name):
-    c = Gateway(18833, 18083)
+def test_a_stopping_node_waits_for_a_slow_database(c, db, name):
     d = Raw(c.mqtt, name)
     db.execute("BEGIN")
     db.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
@@ -49,8 +56,7 @@ def test_a_stopping_node_waits_for_a_slow_database(db, name):
     assert db.execute("SELECT count(*) FROM message WHERE client_id = %s", (name,)).fetchone() == (100,)
 
 
-def test_a_frozen_node_gives_its_devices_up(nodes, db, name):
-    c = Gateway(18833, 18083)
+def test_a_frozen_node_gives_its_devices_up(c, nodes, db, name):
     d = Raw(c.mqtt, name)
     c.p.send_signal(signal.SIGSTOP)
     # As if it had been silent for 30 seconds: the next heartbeat of another node removes it.
