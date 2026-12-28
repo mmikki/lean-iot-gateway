@@ -7,7 +7,7 @@
 - **A connection must show a valid token within 10 seconds.** At most 500 may still owe it, and when there are more, the oldest goes. So the port never fills up.
 - **Before, a stranger on the services' network could stop the whole gateway, without a token.** With 1,010 connections, left half finished, no device and no service could connect.
 - **A service that has shown its token** gets 100 connections of its own, so a fault in one can't shut out the others.
-- **The devices' port has a similar hole,** which this doesn't close. It needs [a proposal of its own](#the-devices-port), next.
+- **The devices' port has a similar hole,** which this doesn't close. It has [a proposal of its own](device-port.md).
 
 ## What a stranger could do before
 
