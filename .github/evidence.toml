@@ -1,0 +1,175 @@
+# The evidence pack's adapter (mmikki/dev-process, evidence/README.md): the areas a change can touch, in order, the first match
+# wins; their markers; what CI can't test; and the gate log's rules.
+#
+# There is no [contract]: the pack reads no Rust. What others depend on is the HTTP interface (src/api.rs), the topics
+# (src/limits.rs) and the view `inbox` (schema.sql). All three are in sensitive areas, so a change to one is always flagged.
+
+# What decides whether a change is good.
+[areas.process]
+paths = [".github/**", "scripts/**", "CLAUDE.md", "pyproject.toml", "rustfmt.toml", ".gitignore", ".trivyignore*"]
+markers = ["process"]
+
+# What is run that isn't ours, and which versions.
+[areas.packages]
+paths = ["Cargo.toml", "Cargo.lock", "Containerfile", ".containerignore", "tests/requirements.*"]
+markers = ["sensitive"]
+
+[areas.tests-unit]
+paths = ["src/tests.rs", "tests/packets.json"]
+
+# Who a device is.
+[areas.identity]
+paths = ["src/tls.rs"]
+markers = ["sensitive"]
+
+# Who may do what, and the gateway's refusal to start without protection.
+[areas.access]
+paths = ["src/access.rs", "src/api.rs", "src/main.rs"]
+markers = ["sensitive"]
+
+# What a held device may do, and how much any device may send.
+[areas.limits]
+paths = ["src/limits.rs"]
+markers = ["sensitive"]
+
+# The tables, the rights in them, and the way there.
+[areas.database]
+paths = ["schema.sql", "src/store.rs"]
+markers = ["sensitive"]
+
+# What devices send, which may be hostile.
+[areas.input]
+paths = ["src/codec.rs", "src/device.rs"]
+markers = ["sensitive"]
+
+[areas.gateway]
+paths = ["src/**"]
+
+# With the real client, on a developer's computer only.
+[areas.tests-real]
+paths = ["tests/cloud.py", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py"]
+
+[areas.tests]
+paths = ["tests/**"]
+
+[areas.docs]
+paths = ["docs/**", "README.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"]
+markers = ["docs"]
+
+# The steps real-client and health of scripts/check.sh don't run on GitHub: say in the explanation whether they were run.
+[cant_test]
+"the real client" = [
+    "src/tls.rs", "src/codec.rs", "src/device.rs", "src/limits.rs", "src/node.rs", "src/store.rs", "schema.sql",
+    "tests/cloud.py", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py",
+]
+
+# The gate log (release-process.md, section 15.1): each rule's pattern makes its gate weaker when a match is removed, or when
+# one is added.
+
+[[gates]]
+id = "G1"
+paths = ["src/**.rs"]
+removed = '^\s*(?:async )?fn (\w+)\(\) \{'      # only tests take and return nothing
+renames = true
+
+[[gates]]
+id = "G1"
+paths = ["tests/**.py"]
+removed = '^\s*(?:async\s+)?def\s+(test_\w+)'
+renames = true
+
+# An example of a packet.
+[[gates]]
+id = "G1"
+paths = ["tests/packets.json"]
+removed = '"name": "([^"]+)"'
+renames = true
+
+# The tests with the real client are scripts: what they check is a call each.
+[[gates]]
+id = "G1"
+paths = ["tests/cloud.py", "tests/health.py", "tests/milestone.py", "tests/real_client.py"]
+removed = '^\s*(check\(.+)'
+renames = true
+
+[[gates]]
+id = "G2"
+paths = ["src/**.rs"]
+added = '#\[ignore\b[^\]]*\]'
+
+[[gates]]
+id = "G2"
+paths = ["tests/**.py"]
+added = 'pytest\.mark\.(?:skip|skipif|xfail)\b|pytest\.(?:skip|xfail|importorskip)\('
+
+[[gates]]
+id = "G4"
+paths = ["src/**.rs"]
+added = '#!?\[(?:allow|expect)\([^)]*\)\]|#\[rustfmt::skip\]'
+
+[[gates]]
+id = "G4"
+paths = ["tests/**.py"]
+added = '#\s*noqa\b[:\w, ]*'
+
+[[gates]]
+id = "G4"
+paths = ["pyproject.toml"]
+added = '^\s*(?:(?:extend-)?(?:ignore|exclude)|"[^"]+")\s*=.*'
+
+[[gates]]
+id = "G4"
+paths = ["pyproject.toml"]
+removed = '^\s*(?:extend-)?select\s*=\s*\[([^\]]*)\]'
+words = true
+
+# What the search for known faults leaves out.
+[[gates]]
+id = "G4"
+paths = ["scripts/check.sh"]
+added = '--(?:ignore-unfixed|ignorefile\S*(?:\s+\S+)?|skip-(?:dirs|files)\s+\S+)'
+
+[[gates]]
+id = "G4"
+paths = [".trivyignore", ".trivyignore.yaml"]
+added = '^\s*[^#\s].*'
+
+[[gates]]
+id = "G5"
+paths = ["scripts/check.sh"]
+removed = '-D \w+|--all-targets|--exit-code 1'
+
+[[gates]]
+id = "G5"
+paths = ["scripts/check.sh"]
+removed = '--(?:severity|scanners) ([\w,]+)'
+words = true
+
+# A part of a step, such as lint-rust, or a scenario of real-client.
+[[gates]]
+id = "G6"
+paths = ["scripts/check.sh"]
+removed = '\bstart ((?:real-client )?[a-z][\w-]*)'
+
+# The steps when none is named, and of `quick`.
+[[gates]]
+id = "G6"
+paths = ["scripts/check.sh"]
+removed = '\|\| set -- ([\w ]+)'
+words = true
+
+[[gates]]
+id = "G6"
+paths = [".github/workflows/check.yml"]
+removed = '^\s*steps: \[([\w ,-]+)\]'
+words = true
+
+[[gates]]
+id = "G6"
+paths = [".github/workflows/*.yml"]
+removed = '^  ([a-z][\w-]*):\s*$'
+
+[[gates]]
+id = "G6"
+paths = [".github/settings-expected.json"]
+removed = '"([^"]+ \(app \d+\))"'

@@ -17,8 +17,11 @@ the pull request.
 
 - **Keep each pull request to one change,** with its tests, and update the documents that it affects.
 - **A change that closes a gap** in the contract starts with a test that fails without it.
-- **Begin the description with `Intent:`**, one line on what the change is for. Then what changed, how you checked it, and any
-  judgement call that you made without asking.
+- **Begin the description with `Intent:`**, one line on what the change is for, and `Areas:`, the areas of
+  [.github/evidence.toml](.github/evidence.toml) that it touches. Then what changed, how you checked it, and any judgement call that you
+  made without asking.
+- **Read the evidence pack,** a comment that a script writes on each pull request: what the change touches, and what it weakens. Explain
+  each of its flags by its ID under `## Explanation` ([how](https://github.com/mmikki/dev-process/blob/main/evidence/README.md)).
 - **The checks must pass,** and the owner approves it.
 
 The way of working is described in [dev-process](https://github.com/mmikki/dev-process/blob/main/docs/release-process.md), shared with
