@@ -3,6 +3,7 @@
 
 use crate::limits::{Alarm, Limits};
 use crate::node::Message;
+use bytes::Bytes;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -196,6 +197,14 @@ impl Store {
             }
             rows.finish().await?;
         })
+    }
+
+    /// A device's newer question replaces the one before. In one order for all nodes, or two could wait for each other.
+    pub async fn ask(&self, questions: &BTreeMap<String, Bytes>) -> Result<u64> {
+        let (ids, questions): (Vec<&str>, Vec<&[u8]>) = questions.iter().map(|(id, q)| (id.as_str(), &q[..])).unzip();
+        let sql = "INSERT INTO firmware_question (client_id, question) SELECT * FROM unnest($1::text[], $2::bytea[])
+            ON CONFLICT (client_id) DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at";
+        self.execute(sql, &[&ids, &questions]).await
     }
 
     pub async fn messages(&self, client: &str, limit: i64) -> Result<Vec<(i64, String, Vec<u8>, String)>> {

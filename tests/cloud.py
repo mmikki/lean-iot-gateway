@@ -1,5 +1,5 @@
 """The parts of the tests that play a whole cloud for a real device: gateway nodes, a load balancer, a back end, and the device's log.
-For tests/milestone.py and tests/health.py."""
+For tests/milestone.py, tests/health.py and tests/firmware.py."""
 
 import base64
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import psycopg
 
-SERIAL, KEYS = "DEMO-0001", Path("/keys")
+SERIAL, KEYS = os.environ.get("SERIAL", "DEMO-0001"), Path("/keys")
 TOKEN = {"Authorization": "Bearer " + (KEYS / "access/everything").read_text().strip()}
 STARTED = time.monotonic()
 
@@ -47,10 +47,14 @@ class Node:
                "TOKENS": f"{KEYS}/access/tokens", "NODE_TOKEN": f"{KEYS}/access/node"}
         self.p = subprocess.Popen(["lean-iot-gateway"], env={**os.environ, **env})
 
-    def ask(self, method, path, body=None):
-        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", body, TOKEN, method=method)
+    def ask(self, method, path, body=None, token=TOKEN):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.http}{path}", body, token, method=method)
         with urllib.request.urlopen(request, timeout=5) as r:
             return json.load(r)
+
+    def publish(self, topic, data, token=TOKEN):
+        message = {"client": SERIAL, "topic": topic, "payload_b64": base64.b64encode(data).decode()}
+        return self.ask("POST", "/publish", json.dumps([message]).encode(), token)[0]
 
     def devices(self):
         try:
@@ -154,8 +158,7 @@ class BackEnd:
 
     def send(self, topic, message):
         data = cbor(message) if topic.startswith("cfg/") else json.dumps(message).encode()
-        payload = {"payload_b64": base64.b64encode(data).decode()}
-        return self.node.ask("POST", "/publish", json.dumps([{"client": SERIAL, "topic": topic, **payload}]).encode())[0]
+        return self.node.publish(topic, data)
 
     def read(self):
         """Handles what is new. Every answer that the device needs is sent from here, as from a real service."""

@@ -264,7 +264,11 @@ impl Device {
                 _ => Sent::Other,
             };
             let (wait, drop) = node.sent(self, size, what, &p.topic);
-            self.publish(node, i, p, drop).await?;
+            if what == Sent::Firmware && p.qos <= node.max_qos && !p.retain {
+                node.ask(self, p, drop).await;
+            } else {
+                self.publish(node, i, p, drop).await?;
+            }
             pause(wait).await;
             return Ok(());
         }

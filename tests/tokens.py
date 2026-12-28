@@ -17,7 +17,7 @@ def make(home: Path) -> dict[str, str]:
     tokens = {name: secrets.token_urlsafe(32) for name in [*RIGHTS, "node", "everything"]}
     lines = [line(name, token, *(RIGHTS if name == "everything" else [name])) for name, token in tokens.items()]
     (home / "tokens").write_text("# name, hash, rights\n\n" + "".join(lines))
-    for name in ("node", "everything"):
+    for name in ("node", "firmware", "everything"):
         (home / name).write_text(tokens[name] + "\n")
     return tokens
 

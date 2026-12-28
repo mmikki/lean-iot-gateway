@@ -199,7 +199,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S6** | The gateway refuses to start without S4 and S5, unless told that it is a test | Built and tested |
 | **S7** | Who is let in again is limited first, and released separately | Built and tested |
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
-| **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read | Built and tested. The gateway refuses to start as the tables' owner |
+| **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read. The firmware service sees only the questions that it answers | Built and tested. The gateway refuses to start as the tables' owner |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
 | **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, but no release of the client sends it yet |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |

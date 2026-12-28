@@ -78,6 +78,15 @@ SELECT message_days();
 CREATE OR REPLACE VIEW inbox AS
     SELECT txid, id, client_id, topic, payload, received_at FROM message WHERE txid < pg_snapshot_xmin(pg_current_snapshot());
 
+-- Devices that ask for a piece of their new software (d2c/{serial}/fw/get), and wait for the answer: docs/firmware.md. The service that
+-- answers takes the rows away. A device asks for one piece at a time, and again if no answer comes. So there is one row for each, and
+-- UNLOGGED: after a crash of the database it is empty, which does no harm.
+CREATE UNLOGGED TABLE IF NOT EXISTS firmware_question (
+    client_id text PRIMARY KEY,
+    question  bytea       NOT NULL,
+    asked_at  timestamptz NOT NULL DEFAULT now()
+);
+
 -- The directory: which gateway node holds which device's connection. It is
 -- the only state the nodes share, and takes the place of a broker's
 -- subscription tree. One row for a connected device, none for others.
@@ -171,11 +180,12 @@ CREATE INDEX IF NOT EXISTS decision_client ON decision (client_id, id DESC);
 DO $$
 DECLARE r text;
 BEGIN
-    FOREACH r IN ARRAY ARRAY['lean_gateway', 'lean_backend', 'lean_auditor'] LOOP
+    FOREACH r IN ARRAY ARRAY['lean_gateway', 'lean_backend', 'lean_firmware', 'lean_auditor'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
     END LOOP;
 END $$;
 GRANT SELECT, INSERT ON message TO lean_gateway;
+GRANT SELECT, INSERT, UPDATE ON firmware_question TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
 GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE (closed_at, closed_by) ON alarm TO lean_gateway;
@@ -184,4 +194,5 @@ GRANT SELECT ON kind, fleet TO lean_gateway;                    -- a node can't 
 GRANT INSERT ON decision TO lean_gateway;                       -- it can add to the record, not change or read it
 GRANT EXECUTE ON FUNCTION message_days() TO lean_gateway;
 GRANT SELECT ON inbox, retention, released, blocked, alarm, kind, device_kind, fleet TO lean_backend;    -- to change something, it asks the gateway
+GRANT SELECT, DELETE, UPDATE (asked_at) ON firmware_question TO lean_firmware;      -- and nothing else. UPDATE: or it couldn't lock a row
 GRANT SELECT ON decision, alarm TO lean_auditor;

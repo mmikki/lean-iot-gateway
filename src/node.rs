@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 const BATCH: usize = 5_000; // messages stored at once
 const BATCH_BYTES: usize = 8 << 20; // so that a slow database gets them done before its time limit
+const QUESTION: usize = 1024; // bytes: ten times what a question for firmware takes
 const OVERHEAD: usize = 256; // what a message takes besides its topic and payload
 const PEER_TIMEOUT: Duration = Duration::from_secs(1); // a node this slow is as good as gone, and everyone waits for it
 const PEER_AVOID: Duration = Duration::from_secs(6);
@@ -35,8 +36,15 @@ pub struct Message {
     pub device: Arc<Device>,
     pub publish: Publish,
     pub at: SystemTime,
-    drop: bool,                 // a held device has sent too much even of what it may
+    fate: Fate,
     room: OwnedSemaphorePermit, // in the buffer, free again when the message is stored
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    Store, // unless the device is held
+    Drop,  // a held device has sent too much even of what it may
+    Asked, // a question for firmware, which goes another way: only to be acknowledged
 }
 
 impl Message {
@@ -62,7 +70,8 @@ struct State {
     arrivals: HashMap<String, Arc<Device>>,
     departures: HashMap<Uuid, String>,
     waiting: VecDeque<Message>,
-    storing: usize, // taken from `waiting`, not yet stored
+    storing: usize,                     // taken from `waiting`, not yet stored
+    questions: BTreeMap<String, Bytes>, // for firmware, by client ID, not yet in the database
     counts: BTreeMap<&'static str, usize>,
     complained: Option<Instant>,      // when it last wrote that somebody had no token
     silent: HashMap<String, Instant>, // nodes that didn't answer, and until when to leave them alone
@@ -93,6 +102,7 @@ pub struct Node {
     buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
     buffer_size: usize,
     wake_store: Notify,
+    wake_questions: Notify,
     wake_directory: Notify,
     wake_alarms: Notify,
 }
@@ -110,16 +120,32 @@ impl Node {
     pub fn new(store: Store, settings: Settings) -> Node {
         let Settings { url, max_qos, buffer_size, tls, peers, access } = settings;
         let http = Client::builder(TokioExecutor::new()).build(peers);
-        let (state, wake_store, wake_directory, wake_alarms) = Default::default();
+        let (state, wake_store, wake_questions, wake_directory, wake_alarms) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
         let id = Uuid::new_v4();
-        Node { id, store, url, max_qos, tls, access, http, state, buffer, buffer_size, wake_store, wake_directory, wake_alarms }
+        Node {
+            id,
+            store,
+            url,
+            max_qos,
+            tls,
+            access,
+            http,
+            state,
+            buffer,
+            buffer_size,
+            wake_store,
+            wake_questions,
+            wake_directory,
+            wake_alarms,
+        }
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
         self.state().kinds = self.store.kinds().await?;
         self.store.join(self.id, &self.url).await?;
         tokio::spawn(self.clone().storing());
+        tokio::spawn(self.clone().asking());
         tokio::spawn(self.clone().raising());
         tokio::spawn(self.clone().watching());
         tokio::spawn(self.clone().directory());
@@ -203,7 +229,11 @@ impl Node {
 
     /// Waits while the buffer is full. The device's connection isn't read meanwhile, so the device has to wait too:
     /// a refusal would make it drop the message.
-    pub async fn store_message(&self, device: &Arc<Device>, mut publish: Publish, drop: bool) {
+    pub async fn store_message(&self, device: &Arc<Device>, publish: Publish, drop: bool) {
+        self.enqueue(device, publish, if drop { Fate::Drop } else { Fate::Store }).await;
+    }
+
+    async fn enqueue(&self, device: &Arc<Device>, mut publish: Publish, fate: Fate) {
         let at = SystemTime::now();
         publish.payload = Bytes::copy_from_slice(&publish.payload); // or it keeps the whole block that it was read into
         let size = publish.topic.len() + publish.payload.len() + OVERHEAD;
@@ -214,7 +244,7 @@ impl Node {
                 self.buffer.clone().acquire_many_owned(size as u32).await.expect("never closed")
             }
         };
-        self.state().waiting.push_back(Message { device: device.clone(), publish, at, drop, room });
+        self.state().waiting.push_back(Message { device: device.clone(), publish, at, fate, room });
         self.wake_store.notify_one();
     }
 
@@ -245,8 +275,9 @@ impl Node {
                 let released = until_done!("asking who is released", self.store.released(&doubtful));
                 held.extend(doubtful.into_iter().filter(|&id| !released.contains(id)));
             }
-            let allowed: Vec<&Message> =
-                batch.iter().filter(|m| !(m.drop || held.contains(m.device.client_id()) && m.needs_release())).collect();
+            let messages = batch.iter().filter(|m| m.fate != Fate::Asked);
+            let dropped = |m: &Message| m.fate == Fate::Drop || held.contains(m.device.client_id()) && m.needs_release();
+            let (no, allowed): (Vec<&Message>, Vec<&Message>) = messages.partition(|m| dropped(m));
             if !allowed.is_empty() {
                 until_done!("storing", self.store.add_messages(&allowed));
             }
@@ -259,7 +290,36 @@ impl Node {
             }
             self.state().storing = 0;
             self.count("up_stored", allowed.len());
-            self.count("up_held", batch.len() - allowed.len());
+            self.count("up_held", no.len());
+        }
+    }
+
+    /// A question for a piece of firmware: docs/firmware.md. Only a device's newest matters.
+    pub async fn ask(&self, device: &Arc<Device>, mut p: Publish, drop: bool) {
+        if drop || p.payload.len() > QUESTION {
+            self.count("fw_dropped", 1);
+        } else {
+            let question = Bytes::copy_from_slice(&p.payload);
+            self.state().questions.insert(device.client_id().into(), question);
+            self.wake_questions.notify_one();
+        }
+        if p.qos > 0 {
+            // Acknowledged in its turn, as MQTT wants it. If the question is lost after that, the device asks again.
+            p.payload = Bytes::new();
+            self.enqueue(device, p, Fate::Asked).await;
+        }
+    }
+
+    /// Apart from the messages: a service that holds up this table must not hold up those.
+    async fn asking(self: Arc<Self>) {
+        loop {
+            let batch = std::mem::take(&mut self.state().questions);
+            if batch.is_empty() {
+                self.wake_questions.notified().await;
+                continue;
+            }
+            until_done!("passing on questions for firmware", self.store.ask(&batch));
+            self.count("fw_asked", batch.len());
         }
     }
 

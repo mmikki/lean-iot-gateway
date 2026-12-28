@@ -105,7 +105,7 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
 | B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}`. Let in again, it is limited until it is released | Must | Real client, but not letting it in again. That: tested | C |
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: ten rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
-| B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | Never tried. Each would be stored | C, A |
+| B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | The client's real firmware, on an emulated board, also while it is held. They wait in [a table of their own](firmware.md) | U, C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Devices that send too much or connect again and again: an alarm for each, tested ([how](limits.md)). Refused publishes: totals only, for each node | C |
 
 ## What the back end must do itself

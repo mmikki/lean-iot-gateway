@@ -34,6 +34,8 @@ WHERE (txid, id) > ($1::xid8, $2) ORDER BY txid, id LIMIT 1000;
 - **Don't let one bad message stop you.** Write down what you can't handle, and go on.
 - **One reader for each service.** Two with the same place do everything twice. For more speed, share the devices between them.
 
+**Questions for firmware** (`fw/get`) aren't here. They have [a table of their own](firmware.md).
+
 ## If a service was away for long
 
 Messages are kept for whole days: 7, and today. A service that comes back after that has missed some. It should ask at its start, and say so loudly:
