@@ -53,7 +53,7 @@ paths = ["tests/cloud.py", "tests/firmware.py", "tests/health.py", "tests/milest
 paths = ["tests/**"]
 
 [areas.docs]
-paths = ["docs/**", "README.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"]
+paths = ["docs/**", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"]
 markers = ["docs"]
 
 # The steps real-client, health and firmware of scripts/check.sh don't run on GitHub: say in the explanation whether they were run.

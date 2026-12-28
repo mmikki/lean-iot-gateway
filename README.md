@@ -72,11 +72,14 @@ growing memory. This project continues with Rust only.
 
 ## Related projects
 
+To see the whole set work together, start with
+[lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo).
+
 | Project | What it is |
 |---|---|
 | [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client) | The client in the device. It decides what the gateway must do |
-| [lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo) | A whole demo cloud with EMQX as its broker: the back end that this gateway doesn't have |
-| [tiny-test-harness](https://github.com/mmikki/tiny-test-harness) | Tests devices against faulty networks and servers |
+| [lean-iot-cloud-demo](https://github.com/mmikki/lean-iot-cloud-demo) | A whole demo cloud with EMQX as its broker: the back end that this gateway doesn't have. Not for production |
+| [tiny-test-harness](https://github.com/mmikki/tiny-test-harness) | Tests embedded applications from the outside, against faulty networks and servers |
 
 ## Contributing, security and licence
 

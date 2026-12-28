@@ -1,0 +1,17 @@
+# Changelog
+
+Notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project will use
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) from its first release.
+
+There is no release yet: the version is 0.0.0, and only the latest commit of
+`main` is supported. Until now, the merged pull requests are the history. From
+here on, a change that someone running the gateway or building a back end for it
+would notice is listed under "Unreleased", and so is each release of
+[lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client) that it is
+tested with.
+
+## [Unreleased]
+
+- Tested with the client's release 0.7.0, through a whole life on two nodes, also
+  when a node or the database fails.
