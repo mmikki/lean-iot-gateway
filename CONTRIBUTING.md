@@ -25,7 +25,7 @@ the pull request.
 - **The checks must pass,** and the owner approves it.
 
 The way of working is described in [dev-process](https://github.com/mmikki/dev-process/blob/main/docs/release-process.md), shared with
-lean-c-iot-client.
+the related projects.
 
 ## AI-assisted contributions
 
