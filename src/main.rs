@@ -5,6 +5,7 @@ mod access;
 mod api;
 mod codec;
 mod device;
+mod door;
 mod https;
 mod limits;
 mod node;
@@ -56,7 +57,7 @@ async fn run() -> store::Result<()> {
         none if none.is_empty() => Ok(None),
         file => tls::Certificate::open(file, env(key, "")).map(Some),
     };
-    // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files, for the devices. HANDSHAKES: new ones a second.
+    // TLS_CERT, TLS_KEY, TLS_CLIENT_CA: files, for the devices.
     let for_devices = certificate(needed("TLS_CERT", "any device could pose as another")?, "TLS_KEY")?;
     let acceptor = for_devices.clone().map(|c| tls::acceptor(c, &env("TLS_CLIENT_CA", ""))).transpose()?;
     // HTTP_CERT, HTTP_KEY: for the services and the other nodes, not the certificate that devices see.
@@ -70,6 +71,11 @@ async fn run() -> store::Result<()> {
     if !insecure && !url.starts_with("https://") {
         return Err("NODE_URL must begin with https://".into());
     }
+    // HANDSHAKES: new ones a second. 0: no limit.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let rate = env("HANDSHAKES", &(cores * door::EACH_CORE).to_string()).parse::<u32>()? as usize;
+    let files = open_files().unwrap_or(u64::MAX);
+    let places = door::PLACES.min((files / 4) as usize); // the rest is for connected devices, and the services
     let settings = Settings {
         url,
         max_qos: env("MAX_QOS", "0").parse::<u8>()?.min(1),
@@ -78,9 +84,8 @@ async fn run() -> store::Result<()> {
         tls: acceptor,
         peers,
         access,
+        door: door::Door::new(places, rate),
     };
-    let rate = env("HANDSHAKES", "0").parse()?;
-    let mut pace = tls::Pace::new(rate);
     let store = store::Store::open(&env("DB", ""), insecure).await?;
     let node = Arc::new(Node::new(store, settings));
     let web = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
@@ -91,21 +96,24 @@ async fn run() -> store::Result<()> {
     let mqtt = TcpSocket::new_v4()?; // not TcpListener::bind: its backlog is 1,024
     mqtt.set_reuseaddr(true)?;
     mqtt.bind(format!("0.0.0.0:{}", env("MQTT_PORT", "1883")).parse()?)?;
-    let mqtt = mqtt.listen(if rate > 0 { (rate * 9).min(4096) } else { 4096 })?;
+    let mqtt = mqtt.listen(4096)?;
     // Before SIGHUP can come: unhandled, it would end the process.
     let mut hup = signal(SignalKind::hangup())?;
-    if let Some(files @ ..4096) = open_files() {
+    if files < 4096 {
         eprintln!("warning: it may open only {files} files, and each connection takes one: docs/running.md");
     }
+    tokio::spawn({
+        let node = node.clone();
+        async move { node.door.run().await }
+    });
     eprintln!("ready");
     let (mut term, mut int) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     loop {
         tokio::select! {
-            accepted = async { pace.turn().await; mqtt.accept().await } => match accepted {
-                Ok((socket, _)) => {
-                    pace.taken();
+            accepted = mqtt.accept() => match accepted {
+                Ok((socket, from)) => {
                     let _ = socket.set_nodelay(true); // small packets go at once
-                    let device = Arc::new(device::Device::new());
+                    let device = Arc::new(device::Device::new(node.door.enter(from.ip())));
                     node.connected(&device);
                     tokio::spawn(device::serve(node.clone(), device, socket));
                 }

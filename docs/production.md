@@ -53,8 +53,8 @@ the secrets and the other services too, and wait there for a token.
 |---|---|---|---|
 | **More traffic than the line takes** | Nothing gets through | Nothing: it never sees it | Only the provider |
 | **SYN flood:** connections begun and never finished | Fills the tables of half-open connections | Nothing: that is before it | The provider's edge. In AWS, [Global Accelerator](https://docs.aws.amazon.com/waf/latest/developerguide/ddos-event-mitigation-features.html), not the load balancer |
-| **Connections that then say nothing** | Use up open files and memory | Ends each after 10 s. How many there may be at once isn't limited yet ([S15](https-port.md#the-devices-port)) | The gateway |
-| **TLS handshakes, one after another** | Each costs the attacker little, and the gateway [a third of a millisecond or more](https-port.md#what-it-doesnt-do) of processor time | `HANDSHAKES` limits them for each second. The connected devices then go on, **but honest ones wait in the same line** | Partly each. See below |
+| **Connections that then say nothing** | Use up open files and memory | Ends each after 10 s, and allows [10,000 at once](device-port.md). The address with the most loses its oldest | The gateway |
+| **TLS handshakes, one after another** | Each costs the attacker little, and the gateway [a third of a millisecond or more](https-port.md#what-it-doesnt-do) of processor time | `HANDSHAKES` limits them for each second, and [each address gets its turn](device-port.md). From a few addresses, devices hardly notice. **From thousands, the connected ones go on, but new ones hardly get in** | The gateway against few. See below for many |
 | **Real devices, stolen or broken into** | Send without end | [Slows them, then holds them](limits.md) | The gateway, and whoever watches the alarms |
 
 ### The TLS handshake is the hard one
@@ -64,7 +64,7 @@ the secrets and the other services too, and wait there for a token.
 - **A load balancer doesn't take it off you.** AWS says of one that passes TCP on, as here: [what reaches it on a valid port "will be routed to your targets, not absorbed"](https://docs.aws.amazon.com/whitepapers/latest/aws-best-practices-ddos-resiliency/elastic-load-balancing-bp6.html).
 - **A web application firewall doesn't help either.** It reads HTTP, not MQTT inside TLS.
 
-**What helps, together:** `HANDSHAKES`, so that connected devices keep their share of the processor. More nodes than a normal day needs. Limits for each address or country at the edge, if your devices allow them. And people at the provider who can write a filter while it happens.
+**What helps, together:** `HANDSHAKES`, which has a good default, so that connected devices keep their share of the processor. More nodes than a normal day needs. Limits for each address or country at the edge, if your devices allow them. And people at the provider who can write a filter while it happens.
 
 ### What to expect in an attack
 
@@ -90,8 +90,8 @@ flowchart LR
 | Part | How | Why |
 |---|---|---|
 | **Global Accelerator** | The only public address, port 8883 only | AWS [recommends it before a load balancer that passes TCP on](https://docs.aws.amazon.com/whitepapers/latest/aws-best-practices-ddos-resiliency/elastic-load-balancing-bp6.html), because it stops SYN floods. The load balancer itself doesn't |
-| **Network Load Balancer** | [Internal](https://docs.aws.amazon.com/global-accelerator/latest/dg/about-endpoints-caveats.html), with a TCP listener. Give it a security group when you make it: [later isn't possible](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html) | Nobody can go round the accelerator. The nodes take traffic only from it |
-| **Nodes** | In private networks, in at least two zones, more than a normal day needs, with [many open files](https-port.md#the-devices-port) | One zone may fail. Spare capacity is the answer to handshakes |
+| **Network Load Balancer** | [Internal](https://docs.aws.amazon.com/global-accelerator/latest/dg/about-endpoints-caveats.html), with a TCP listener. Give it a security group when you make it: [later isn't possible](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html). **Keep the devices' addresses** (`preserve_client_ip.enabled`): for targets given by IP address it is off by default | The gateway [shares by address](device-port.md#what-must-be-right-around-it). Nobody can go round the accelerator. The nodes take traffic only from it |
+| **Nodes** | In private networks, in at least two zones, more than a normal day needs, with [many open files](running.md#open-files) | One zone may fail. Spare capacity is the answer to handshakes |
 | **Shield Advanced** | Turned on [for the accelerator](https://docs.aws.amazon.com/waf/latest/developerguide/ddos-advanced-summary-protected-resources.html): it protects nothing by itself. With a health check | See below |
 | **Flow logs, GuardDuty, alarms** | From the first day | [Watched](#watched) |
 
@@ -114,7 +114,7 @@ flowchart LR
 
 | | At least |
 |---|---|
-| **A pilot** | The closed network, `HANDSHAKES`, many open files. One zone may be enough |
+| **A pilot** | The closed network, many open files. One zone may be enough |
 | **A product, without promises** | Also two zones, Global Accelerator with Shield Standard, and monitoring that wakes somebody |
 | **An SLA, or harm if it is away** | Also Shield Advanced with the support plan, spare capacity that was measured, and a practised plan |
 
@@ -126,12 +126,12 @@ The same question goes to each: does it work for a TCP service that isn't a webs
 |---|---|---|
 | **Azure DDoS Protection** | [Layers 3 and 4, for public addresses](https://learn.microsoft.com/en-us/azure/ddos-protection/ddos-protection-overview) | Rapid response and cost protection only [in the larger plan](https://learn.microsoft.com/en-us/azure/ddos-protection/ddos-protection-sku-comparison) |
 | **Google Cloud Armor** | [Load balancers that pass TCP on, and machines with a public address](https://docs.cloud.google.com/armor/docs/advanced-network-ddos) | Advanced protection needs Cloud Armor Enterprise |
-| **Cloudflare Spectrum** | [Any TCP port, with the TLS passed through](https://developers.cloudflare.com/spectrum/reference/configuration-options/). Works before any provider | Other protocols than its own list need an Enterprise plan. The gateway then sees Cloudflare's addresses, not the devices' |
+| **Cloudflare Spectrum** | [Any TCP port, with the TLS passed through](https://developers.cloudflare.com/spectrum/reference/configuration-options/). Works before any provider | Other protocols than its own list need an Enterprise plan. The gateway then sees Cloudflare's addresses, not the devices', and [can't share by address](device-port.md#what-must-be-right-around-it) |
 
 ## Before you sign an SLA
 
 1. **What do you promise during an attack?** Many contracts leave it out. Say so, or pay for the protection.
-2. **How many new devices a second can your nodes take,** and how long does the whole fleet need to come back? Measure it.
+2. **How many new devices a second can your nodes take,** and how long does the whole fleet need to come back? Measure it, and set `HANDSHAKES` to fit.
 3. **How long can a device work alone,** and do your customers know?
 4. **Who is called at night,** at your company and at the provider?
 5. **Has it been tried?** In AWS, [only partners that it has approved](https://aws.amazon.com/security/ddos-simulation-testing/) may play such an attack, and only against what Shield Advanced protects. Never do it without permission. What you can measure yourself, in a network of your own, is how many handshakes your nodes take.

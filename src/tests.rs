@@ -2,6 +2,7 @@
 
 use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
+use crate::door::{Door, Newcomer};
 use crate::https::{Connection, Connections, EACH_SERVICE, STRANGERS};
 use crate::limits::{self, Cause, Limits, Meter, Sent};
 use crate::tls;
@@ -459,4 +460,67 @@ async fn the_oldest_stranger_goes_and_a_service_has_its_share() {
     assert!((0..EACH_SERVICE + 1).all(|_| all.admit(&new(), &nodes)));
     all.leave(&of_one[0]);
     assert!(all.admit(&late, &one));
+}
+
+/// Whether it was closed for somebody else.
+async fn is_closed(n: &Newcomer) -> bool {
+    tokio::time::timeout(Duration::ZERO, n.closed()).await.is_ok()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_address_with_the_most_loses_its_oldest() {
+    let door = Door::new(5, 0);
+    let enter = |last| door.enter([10, 0, 0, last].into());
+    let (device, stranger) = (enter(1), [enter(9), enter(9), enter(9), enter(9)]);
+    assert_eq!(door.counts(), [5, 0, 0]);
+    let late = enter(2); // another device: the stranger pays
+    assert!(is_closed(&stranger[0]).await && !is_closed(&device).await && !is_closed(&late).await);
+    let more = enter(9); // and for its own
+    assert!(is_closed(&stranger[1]).await && !is_closed(&more).await && !is_closed(&device).await);
+    [&stranger[2], &stranger[3], &more].iter().for_each(|n| door.leave(n));
+    let others: Vec<_> = (3..7).map(enter).collect(); // each has one: the oldest of all goes
+    assert!(is_closed(&device).await && !is_closed(&late).await && !is_closed(&others[0]).await);
+    assert_eq!(door.counts(), [5, 3, 0]);
+    door.leave(&stranger[0]); // again: no harm
+    others.iter().chain([&late]).for_each(|n| door.leave(n));
+    assert_eq!(door.counts()[0], 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshakes_go_to_each_address_in_turn() {
+    let door = std::sync::Arc::new(Door::new(1000, 10));
+    let start = tokio::time::Instant::now();
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let come = |last: u8| {
+        let (door, order, n) = (door.clone(), order.clone(), door.enter([10, 0, 0, last].into()));
+        let kept = n.clone();
+        tokio::spawn(async move {
+            door.turn(&n).await;
+            order.lock().unwrap().push((last, start.elapsed().as_millis() / 100));
+        });
+        kept
+    };
+    let stranger: Vec<_> = (0..80).map(|_| come(9)).collect(); // 8 seconds of work: the line is full
+    tokio::task::yield_now().await;
+    let devices = [come(1), come(1), come(2)];
+    tokio::task::yield_now().await;
+    assert_eq!(door.counts(), [80, 0, 3]); // the stranger's newest went
+    assert!(is_closed(&stranger[79]).await && is_closed(&stranger[77]).await && !is_closed(&stranger[76]).await);
+    for n in &devices {
+        assert!(!is_closed(n).await);
+    }
+    let giver = door.clone();
+    tokio::spawn(async move { giver.run().await });
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let order = order.lock().unwrap();
+    assert_eq!(order[..6].iter().map(|x| x.0).collect::<Vec<_>>(), [9, 1, 2, 9, 1, 9]);
+    assert_eq!(order.len(), 80);
+    assert!((78..=80).contains(&order[79].1), "{:?}", order[79]); // ten a second
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_rate_there_is_no_line() {
+    let door = Door::new(1000, 0);
+    let n = door.enter([10, 0, 0, 1].into());
+    assert!(tokio::time::timeout(Duration::ZERO, door.turn(&n)).await.is_ok());
 }

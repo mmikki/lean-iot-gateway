@@ -1,6 +1,7 @@
 //! One device's connection, from TLS to its end.
 
 use crate::codec::{self as m, Error};
+use crate::door::Newcomer;
 use crate::limits::{Limits, Meter, Sent, may_send};
 use crate::node::Node;
 use crate::tls;
@@ -40,6 +41,7 @@ struct State {
 
 pub struct Device {
     pub epoch: Uuid,
+    newcomer: Arc<Newcomer>,
     identity: OnceLock<Identity>,
     certified: OnceLock<String>,            // the certificate's serial number, if TLS ends here
     released: AtomicBool,                   // as this node last heard. Before it refuses anything, it asks the database
@@ -73,13 +75,30 @@ impl From<std::io::Error> for End {
 
 /// Reads one packet and tells the node, until it is over.
 pub async fn serve(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
+    let newcomer = device.newcomer.clone();
+    tokio::select! {
+        _ = shake_hands(node.clone(), device.clone(), socket) => {}
+        _ = newcomer.closed() => {} // somebody else needs its place. Never once it is connected
+    }
+    node.door.leave(&newcomer);
+    node.gone(&device);
+}
+
+async fn shake_hands(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
     if let Some(acceptor) = &node.tls {
-        match timeout(CONNECT_TIMEOUT, acceptor.accept(socket).into_fallible()).await {
+        let handshake = async {
+            // One that says nothing takes no turn.
+            if matches!(socket.peek(&mut [0]).await, Ok(1..)) {
+                node.door.turn(&device.newcomer).await;
+            }
+            acceptor.accept(socket).into_fallible().await
+        };
+        match timeout(CONNECT_TIMEOUT, handshake).await {
             Ok(Ok(stream)) => {
                 let name = stream.get_ref().1.peer_certificates().and_then(|c| tls::serial_number(&c[0]));
                 if let Some(name) = name {
                     let _ = device.certified.set(name);
-                    return talk(node.clone(), device, stream).await;
+                    talk(node.clone(), device, stream).await;
                 }
             }
             Ok(Err((_, mut socket))) => {
@@ -89,9 +108,9 @@ pub async fn serve(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
             }
             Err(_) => {}
         }
-        return node.gone(&device);
+    } else {
+        talk(node, device, socket).await;
     }
-    talk(node, device, socket).await
 }
 
 /// Closing with unread bytes resets the connection, and the device might
@@ -124,7 +143,6 @@ async fn talk(node: Arc<Node>, device: Arc<Device>, mut socket: impl AsyncRead +
         }
     }
     drain(&mut socket).await;
-    node.gone(&device);
 }
 
 /// Nothing is read meanwhile, so the device has to wait too. A sleep of zero isn't free: it takes until the next millisecond.
@@ -150,9 +168,10 @@ async fn next(from: &mut (impl AsyncRead + Unpin), buffer: &mut BytesMut, end: I
 }
 
 impl Device {
-    pub fn new() -> Device {
+    pub fn new(newcomer: Arc<Newcomer>) -> Device {
         Device {
             epoch: Uuid::new_v4(),
+            newcomer,
             identity: OnceLock::new(),
             certified: OnceLock::new(),
             released: AtomicBool::new(false),
@@ -241,6 +260,7 @@ impl Device {
             self.refuse(v5, v311);
             return Err(End::Over);
         }
+        node.door.leave(&self.newcomer);
         node.arrived(self);
         self.decided.notified().await;
         let silence = Duration::from_secs(keepalive as u64) * 3 / 2;

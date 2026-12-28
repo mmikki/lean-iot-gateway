@@ -39,7 +39,7 @@ markers = ["sensitive"]
 
 # What devices send, which may be hostile.
 [areas.input]
-paths = ["src/codec.rs", "src/device.rs"]
+paths = ["src/codec.rs", "src/device.rs", "src/door.rs"]
 markers = ["sensitive"]
 
 [areas.gateway]

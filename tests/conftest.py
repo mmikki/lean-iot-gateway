@@ -2,8 +2,10 @@
 
 import json
 import os
+import resource
 import signal
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -15,6 +17,7 @@ import mqtt as m
 import psycopg
 import pytest
 import tokens
+from pki import certificate
 
 DB = os.environ["DB"]               # as the tables' owner. The gateway uses NODE_DB, with fewer rights
 ACCESS = Path(tempfile.mkdtemp())
@@ -175,3 +178,35 @@ def device(qos1, db, name):
         time.sleep(2.3)                 # the nodes read the kinds every 2 s
         return name
     return make
+
+
+@pytest.fixture(scope="module")
+def home(tmp_path_factory):
+    """Certificates for both ports, and for the devices PORT-1 and PORT-2. home.ca signs more."""
+    home = tmp_path_factory.mktemp("port")
+    ca = certificate(home, "ca")
+    certificate(home, "devices", ca)
+    certificate(home, "services", ca, address="127.0.0.1")
+    for serial in ("PORT-1", "PORT-2"):
+        certificate(home, serial, ca, [serial])
+    return home
+
+
+@pytest.fixture(scope="module")
+def start(home):
+    """start(N, open files, ...): a gateway with everything it asks for, that may have so many files open."""
+    made = []
+
+    def start(n, files=None, **more):
+        before = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (files or before[0], before[1]))
+        with (home / f"log{n}").open("w") as log:
+            made.append(Gateway(18850 + n, 18100 + n, stderr=log, INSECURE="", NODE_URL=f"https://127.0.0.1:{18100 + n}",
+                                TLS_CERT=f"{home}/devices.pem", TLS_KEY=f"{home}/devices.key", TLS_CLIENT_CA=f"{home}/ca.pem",
+                                HTTP_CERT=f"{home}/services.pem", HTTP_KEY=f"{home}/services.key", HTTP_CA=f"{home}/ca.pem", **more))
+        resource.setrlimit(resource.RLIMIT_NOFILE, before)
+        made[-1].context = ssl.create_default_context(cafile=f"{home}/ca.pem")
+        return made[-1]
+    yield start
+    for g in made:
+        g.stop()

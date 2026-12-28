@@ -4,6 +4,7 @@
 use crate::access::Access;
 use crate::codec::Publish;
 use crate::device::Device;
+use crate::door::Door;
 use crate::https::Connections;
 use crate::limits::{self, Alarm, Limits, Meter, Sent};
 use crate::store::{Raised, Registered, Result, Store, until_done, why};
@@ -90,6 +91,7 @@ pub struct Settings {
     pub tls: Option<TlsAcceptor>,
     pub peers: HttpsConnector<HttpConnector>,
     pub access: Access,
+    pub door: Door,
 }
 
 pub struct Node {
@@ -99,6 +101,7 @@ pub struct Node {
     pub max_qos: u8,
     pub tls: Option<TlsAcceptor>,
     pub access: Access,
+    pub door: Door,
     pub connections: Connections, // of services and other nodes
     http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     state: Mutex<State>,
@@ -121,7 +124,7 @@ fn is(entry: Option<&Arc<Device>>, device: &Arc<Device>) -> bool {
 
 impl Node {
     pub fn new(store: Store, settings: Settings) -> Node {
-        let Settings { url, max_qos, buffer_size, tls, peers, access } = settings;
+        let Settings { url, max_qos, buffer_size, tls, peers, access, door } = settings;
         let http = Client::builder(TokioExecutor::new()).build(peers);
         let (state, wake_store, wake_questions, wake_directory, wake_alarms) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
@@ -133,6 +136,7 @@ impl Node {
             max_qos,
             tls,
             access,
+            door,
             connections: Connections::default(),
             http,
             state,
@@ -662,8 +666,10 @@ impl Node {
         let number = |s: Option<&str>| s.and_then(|x| x.parse::<u64>().ok()).unwrap_or_default();
         let after_name = stat.rsplit(')').next().unwrap_or_default();
         let cpu: u64 = after_name.split_whitespace().skip(11).take(2).map(|x| number(Some(x))).sum();
+        let [unfinished, closed, refused] = self.door.counts();
         let s = self.state();
         let mut stats = json!({
+            "unfinished": unfinished, "unfinished_closed": closed, "handshakes_refused": refused,
             "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
             "http_connections": self.connections.open(),
             "waiting_bytes": self.buffer_size - self.buffer.available_permits(),
