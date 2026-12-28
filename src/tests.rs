@@ -3,7 +3,7 @@
 use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
 use crate::door::{Door, Newcomer};
-use crate::https::{Connection, Connections, EACH_SERVICE, STRANGERS};
+use crate::https::{Connection, Connections, EACH_SERVICE, FOR_A_SERVICE, FOR_THE_NODES, STRANGERS};
 use crate::limits::{self, Cause, Limits, Meter, Sent};
 use crate::tls;
 use bytes::{Bytes, BytesMut};
@@ -460,6 +460,39 @@ async fn the_oldest_stranger_goes_and_a_service_has_its_share() {
     assert!((0..EACH_SERVICE + 1).all(|_| all.admit(&new(), &nodes)));
     all.leave(&of_one[0]);
     assert!(all.admit(&late, &one));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_waits_for_its_own_memory() {
+    let line = |name, digit: &str, right| format!("{name} {} {right}\n", digit.repeat(64));
+    let callers = parse(&(line("one", "1", "read") + &line("two", "2", "read") + &line("nodes", "3", "node"))).unwrap();
+    let all = Connections::default();
+    let connect = |name| {
+        let c = all.enter([127, 0, 0, 1].into());
+        assert!(all.admit(&c, callers.values().find(|c| c.name == name).unwrap()));
+        c
+    };
+    let [one, again, two, node] = ["one", "one", "two", "nodes"].map(connect);
+    assert!(all.enter([127, 0, 0, 1].into()).take(0).is_none()); // without a token
+    let held = one.take(FOR_A_SERVICE - 10).unwrap();
+    assert!(again.take(11).is_none() && again.take(10).is_some() && two.take(FOR_A_SERVICE).is_some());
+
+    let start = tokio::time::Instant::now();
+    let waits = async {
+        let long = again.wait_for(20).await;
+        (long.is_some(), start.elapsed().as_secs())
+    };
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(one.take(5).is_none() && one.take(0).is_some()); // it doesn't pass the one that waits, unless it needs none
+        assert_eq!(closes_after(&again).await, Some(29 + 30)); // no time for its request runs meanwhile
+    };
+    assert_eq!(tokio::join!(waits, meanwhile).0, (false, 30));
+    drop(held);
+    assert!(one.take(FOR_A_SERVICE * 2).is_some()); // more than there is: all of it
+    let _held = node.take(FOR_THE_NODES).unwrap();
+    let start = tokio::time::Instant::now();
+    assert!(node.wait_for(1).await.is_none() && start.elapsed().as_secs() == 1);
 }
 
 /// Whether it was closed for somebody else.
