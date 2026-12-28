@@ -20,7 +20,7 @@ changes the software, or makes every device useless. So the design follows four 
 
 ## The system
 
-![Five zones: the makers with their offline keys, the field and the internet, the edge with the gateway nodes, the private network with the database and six services, and operations with its people. Eight numbered links join them.](images/security-system.svg)
+![Five zones: the makers with their offline keys, the field and the internet, the edge with the gateway nodes, the private network with the database and six services, and operations with its people. Seven numbered links join them.](images/security-system.svg)
 
 Trust changes at each border between two colours. Everything that crosses one is checked on the inner side. In real life a load balancer
 stands before the nodes. It passes the TLS through unopened, so it needs no trust and isn't drawn.
@@ -30,11 +30,10 @@ stands before the nodes. It passes the TLS through unopened, so it needs no trus
 | **1** Maker → device | The maker's CA signs the device's certificate, once, in the factory | It is the root of everything: who has this CA's key can make devices |
 | **2** Device ↔ gateway | Mutual TLS. Both have certificates | A device has no person to type a password, and its key can stay inside a chip |
 | **3** Gateway ↔ gateway | HTTPS and a token for nodes only | A node asks another to send to a device. The other must know that a node asks |
-| **4** Gateway → database | TLS, checking the database's certificate, and the gateway's own database user | The database says who is released. Who can write there needs no token at all |
+| **4** Gateway → database | TLS, checking the database's certificate, and the gateway's own database user | The database says who is released. Who can write there needs no token at all, and [who can only read there could stop everything](service-access.md). So nobody else connects to it |
 | **5** Service → gateway | HTTPS and the service's own token, with only its rights | [The main question of this page](#why-tokens-and-where-not) |
-| **6** Service → database | Its own database user, which may only read: the messages, and who is released | A stolen token shouldn't open the database, nor the other way round |
-| **7** Person → service | Sign-on with a second factor, and roles | The gateway doesn't know people. [Who decides](#who-may-do-what) is settled before it |
-| **8** Administrator → nodes | The platform's own access control | This person can change anything, so there are few, and what they do is recorded |
+| **6** Person → service | Sign-on with a second factor, and roles | The gateway doesn't know people. [Who decides](#who-may-do-what) is settled before it |
+| **7** Administrator → nodes | The platform's own access control | This person can change anything, so there are few, and what they do is recorded |
 
 ## What is protected
 
@@ -110,15 +109,16 @@ write down who asked. The gateway writes down which token did what. The two reco
 
 | Right | Allows in the gateway | Why it is separate |
 |---|---|---|
-| `observe` | The statistics, and which node has a device | Monitoring needs no private data |
-| `read` | Stored messages | Private data. In production the services read them from the database instead |
-| `register` | Send `register/ack` | False answers could stop a fleet. They can't release anything: the gateway keeps that itself |
-| `configure` | Send `cfg/...` | Reaches held devices, but the device sets limits to what settings can do |
+| `observe` | The statistics, the alarms, what is known of a device, and the health reports | Monitoring needs no private data |
+| `read` | All stored messages | Private data. Few services need all of it |
+| `register` | Send `register/ack`. Read registrations and settings | False answers could stop a fleet. They can't release anything: the gateway keeps that itself |
+| `configure` | Send `cfg/...`. Read the same | Reaches held devices, but the device sets limits to what settings can do |
 | `command` | Send anything that no other right covers | Acts on the world. Never reaches a held device |
-| `firmware` | Send `fw/...` | Pieces of a file that the device checks by its signature |
+| `firmware` | Send `fw/...`. Take the questions for it | Pieces of a file that the device checks by its signature |
 | `maintain` | Send `maint` | Changes the device's software, and reaches held devices |
 | `restrict` | Hold and shut out | Automatic alarms need it. It can stop the service, but that can be undone |
 | `release` | Release and let in again | Undoes every brake |
+| `audit` | Read who decided what | Whoever decides shouldn't be the one that checks |
 | `node` | What nodes ask of each other | It can send anything to any device, so no service gets it |
 
 ### A new device's way to its rights
@@ -173,7 +173,7 @@ The honest test of the design: the attacker has everything that this part has.
 | Broken | The attacker can | But not | We then |
 |---|---|---|---|
 | **One device** | Lie about its own state | Be, read or command another | Shut it out |
-| **Device service** | Send wrong settings to the fleet, read messages | Send commands or updates, release | Hold the fleet, change the token, send the right settings, release in batches |
+| **Device service** | Send wrong settings to the fleet, read registrations and settings | Send commands or updates, release | Hold the fleet, change the token, send the right settings, release in batches |
 | **Commands** | Command every released device | Reach a held one, change settings or software | **Hold the fleet: it stops at once** (within about 2 seconds) |
 | **Maintenance** | Restart devices, order an update again and again | Install software that isn't signed | Change the token |
 | **Monitoring** | Hold or shut out the whole fleet | Make a device do anything | Change the token, release in batches |
@@ -198,8 +198,8 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S5** | HTTPS on that port, with a certificate of its own | Built and tested |
 | **S6** | The gateway refuses to start without S4 and S5, unless told that it is a test | Built and tested |
 | **S7** | Who is let in again is limited first, and released separately | Built and tested |
-| **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
-| **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read. The firmware service sees only the questions that it answers | Built and tested. The gateway refuses to start as the tables' owner |
+| **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested. The right `audit` [reads it](running.md#who-decided-what). Refused calls are only in the log |
+| **S9** | Separate database users: one makes the tables, the nodes use them, and nobody else connects | Built and tested. The gateway refuses to start as the tables' owner, and warns if somebody else can connect |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
 | **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, which has it since 0.7.0 |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
@@ -208,9 +208,9 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S15** | A limit on unfinished connections to the devices' port | Built and tested ([how](device-port.md)). Places and handshakes are shared by address, so one stranger can't keep devices out. Thousands of addresses can: that is [the provider's to stop](production.md#the-devices-port) |
 | **S16** | A limit on the memory that a service's requests and answers take | Built and tested ([how](request-memory.md)). Each service has 16 MB at once, and what is more waits. What waits for slow devices is S17 |
 | **S17** | A limit on the memory for what waits for devices that don't read | Built and tested ([how](slow-devices.md)). Each device has 8 KB of its own, and all share 64 MB for more. One that takes no answers isn't read any further, so one stolen certificate can't fill a node |
-| **S18** | A service that is broken into can't stop the others, or the gateway | **Missing:** a service's database user can, though it may only read. [A proposal](service-access.md) |
+| **S18** | A service that is broken into can't stop the others, or the gateway | Built and tested ([how](service-access.md)). Services have no database user, as even one that may only read could stop everything. Each reads through the gateway what its rights allow |
 
-[running.md](running.md) says how to make the tokens, the certificates and the database users.
+[running.md](running.md) says how to make the tokens, the certificates and the nodes' database user.
 
 ## What the gateway can't do for you
 
@@ -230,9 +230,9 @@ Whoever deploys it must do these. Without them the system isn't safe, however go
 ## Decided
 
 1. **Tokens for services and nodes first,** certificates when somebody needs them, for the reasons [above](#why-tokens-and-where-not).
-2. **Ten rights, with `restrict` apart from `release`.** An alarm may then hold a device by itself, but not release it. Fewer rights would be easier to
+2. **Eleven rights, with `restrict` apart from `release`.** An alarm may then hold a device by itself, but not release it. Fewer rights would be easier to
    explain, but each one here is held by a different service.
 3. **Letting a device in again leaves it limited** (S7). A device that was stolen or copied deserves a new decision.
-4. **Separate database users** (S9) in the same step as the tokens, which protect little if every service can write to the database.
+4. **Separate database users** (S9) in the same step as the tokens, which protect little if every service can write to the database. Since 28 December 2026 services have none at all ([why](service-access.md)).
 
 Not decided here: how people sign on, and how two people agree. That is the back end's, and each company has its own way.

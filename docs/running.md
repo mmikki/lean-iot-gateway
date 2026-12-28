@@ -11,14 +11,21 @@ PostgreSQL 18. The user that owns the tables makes them, before the first start 
 DB="host=db.internal user=owner password=... dbname=iot sslmode=verify-full sslrootcert=/etc/gateway/db-ca.pem" lean-iot-gateway create-tables
 ```
 
-This user needs the right to make roles (`CREATEROLE`) the first time, and when an update brings a new one. Then make the other users, each in one role:
+This user needs the right to make roles (`CREATEROLE`) the first time, and should own the database. Then make the nodes' user:
 
 ```sql
 CREATE ROLE node1 LOGIN PASSWORD '...' IN ROLE lean_gateway;           -- the nodes. Not the owner: the gateway refuses that
-CREATE ROLE device_service LOGIN PASSWORD '...' IN ROLE lean_backend;  -- a service. Reads messages, and who is released
-CREATE ROLE firmware LOGIN PASSWORD '...' IN ROLE lean_firmware;       -- the service that gives out new software: only the devices' questions
-CREATE ROLE audit LOGIN PASSWORD '...' IN ROLE lean_auditor;           -- reads who decided what, and nothing else
 ```
+
+**Nobody else gets a user, also not one that may only read.** Any of them could [stop the whole gateway](service-access.md). Services read [through the gateway](messages.md), with their token.
+
+- **Give the gateway a database server of its own.** A user of another database on the same server can stop it too.
+- **The gateway warns** in its log at each start, and after `create-tables`, if somebody else can connect: `these database users can stop the gateway`. Remove them with `DROP ROLE`.
+- **`create-tables` closes the database to everybody but the nodes and its owner,** if the user that runs it owns the database. Somebody else who must get in, such as for a backup, needs `GRANT CONNECT ON DATABASE iot TO ...`, and then the gateway names them too.
+- **For reports and large queries,** use a copy of the database that follows the first.
+
+**From a version before 28 December 2026:** services had users in the roles `lean_backend`, `lean_firmware` and `lean_auditor`, and read a view `inbox`. Change the services first, then run `create-tables`: it takes the
+view and the roles away. If somebody has made a view of `inbox`, it stops and says so: drop that view first. Then remove the services' users.
 
 **How long messages are kept:** 7 whole days, and today. To change it, as the tables' owner:
 
@@ -56,6 +63,7 @@ commands         91fe...                                                        
 firmware         b7e2...                                                           firmware
 monitoring       5d02...                                                           observe,restrict
 release-service  a7c3...                                                           release
+audit            c60f...                                                           audit
 nodes            e810...                                                           node
 ```
 
@@ -95,6 +103,21 @@ INSERT INTO kind (kind, alarm_messages, alarm_bytes, slow_messages, slow_bytes, 
 
 **Release many in groups,** with some time between them. Otherwise everything that they saved up comes at once.
 
+### Who decided what
+
+Each release, hold, shutting out and letting in is recorded, and each alarm that somebody closed. With the right `audit`:
+
+```sh
+curl --cacert internal-ca.pem -H @header "https://node1.internal:8080/decisions?after=0&limit=1000"
+```
+
+```json
+[{"id": 12, "at": "2026-12-28T12:00:00.123456Z", "caller": "monitoring", "what": "hold", "client": "SN-1"}]
+```
+
+The oldest come first. Go on after the last `id`. **What is new appears after 10 seconds:** then nothing with a lower `id` can still come. Copy the record to a place that the nodes can't write to.
+Whoever breaks into a node can't change it, but can add to it.
+
 ## 5. Changing a token or a certificate
 
 Nothing stops, and no device is disconnected. After each change of a file, send the gateway the signal `SIGHUP`. If the file has a mistake, the
@@ -102,8 +125,8 @@ gateway keeps the old one and writes why to its log.
 
 - **A service's token:** add a second line with the same name and rights, on every node. Give the service its new token. Remove the old line.
 - **The nodes' token:** the same three steps. In the second, change `NODE_TOKEN` on every node.
-- **A token that leaked:** remove its line on every node at once, before anything else. Whoever had it gets `401` from then on. Then look in the table
-  `decision` and in the log for what it did.
+- **A token that leaked:** remove its line on every node at once, before anything else. Whoever had it gets `401` from then on. Then look in
+  [the record](#who-decided-what) and in the log for what it did.
 
 ## Open files
 

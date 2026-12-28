@@ -79,7 +79,7 @@ A batch of 8 MB for 1,000 devices on another node took 100 MB on the node that p
 ## What changes for a service
 
 - **More than 8 MB or 1,000 messages in one request fail.** Send several requests. With 1,000 commands in each it is still fast: one took under 0.1 s, to devices that weren't connected.
-- **`/messages` may give fewer than asked,** if they are large. It is meant for a quick look at one device. Whoever needs all reads [the view `inbox`](messages.md), which has no such limit.
+- **`/messages` may give fewer than asked,** if they are large. It is meant for a quick look at one device. Whoever needs all reads [`/inbox`](messages.md), which goes on from where it was.
 - **A request should say its length** (`Content-Length`), as every usual library does by itself. Without it, it counts as 8 MB.
 - **`503` can now also mean "too much under way".** Nothing was done, so the service may try again.
 - **Two more numbers in `/stats`:** `http_waited` for calls that had to wait, and `http_waited_in_vain` for those that got `503`. A few waits are fine. Many mean that a service sends more than it should.

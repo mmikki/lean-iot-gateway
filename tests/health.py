@@ -2,16 +2,15 @@
 health.py held       it is held, and tells how it is all the same. The cloud sets its interval, and the next report comes by that
 health.py trouble    nothing before its registration is answered. Then its failing sensor and its modem's troubles"""
 
+import base64
+import datetime as dt
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
-import psycopg
-from cloud import SERIAL, BackEnd, Log, Node, balance, check, wait_for
+from cloud import KEYS, SERIAL, BackEnd, Log, Node, balance, check, wait_for
 from jsonschema import Draft7Validator
-from psycopg.errors import InsufficientPrivilege
 from referencing import Registry, Resource
 
 SCHEMAS = [json.loads(p.read_text()) for p in Path("/client").glob("*.schema.json")]
@@ -20,19 +19,21 @@ KEEP_ALIVE_S = 60               # what scripts/check.sh gives the device in `hel
 
 
 class Monitoring:
-    """Reads the reports as docs/messages.md says: its own view and user, and nothing else that the devices send."""
+    """Reads the reports as docs/messages.md says, and nothing else that the devices send."""
 
     def __init__(self):
-        with psycopg.connect(os.environ["DB"]) as c:
-            c.execute("CREATE VIEW health AS SELECT * FROM inbox WHERE topic LIKE 'd2c/%/health'")
-            c.execute("CREATE ROLE monitoring LOGIN")
-            c.execute("GRANT SELECT ON health, alarm, kind, device_kind, retention TO monitoring")
-        self.db = psycopg.connect(os.environ["NODE_DB"].replace("node1", "monitoring"), autocommit=True)
+        self.token = {"Authorization": "Bearer " + (KEYS / "access/observe").read_text().strip()}
+        self.place, self.got = "", []
         registry = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in SCHEMAS)
         self.schema = Draft7Validator(next(s for s in SCHEMAS if s["title"] == "Health report"), registry=registry)
 
     def reports(self):
-        return self.db.execute("SELECT client_id, topic, payload, received_at FROM health ORDER BY txid, id").fetchall()
+        more = True
+        while more:
+            answer = node.ask("GET", f"/inbox?after={self.place}", token=self.token)
+            self.place, more = answer["next"], answer["more"]
+            self.got += [(x["client"], x["topic"], base64.b64decode(x["payload_b64"]), dt.datetime.fromisoformat(x["at"])) for x in answer["messages"]]
+        return self.got
 
     def new(self, seconds, what):
         """Waits for one more. The report, and when the gateway got it."""
@@ -48,11 +49,7 @@ class Monitoring:
 
 
 def sees_nothing_else():
-    try:
-        monitoring.db.execute("SELECT 1 FROM inbox")
-        return False
-    except InsufficientPrivilege:
-        return True
+    return {topic for _, topic, _, _ in monitoring.reports()} == {f"d2c/{SERIAL}/health"} and cloud.count("register")
 
 
 def held():

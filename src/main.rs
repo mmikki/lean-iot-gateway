@@ -43,7 +43,11 @@ async fn run() -> store::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => {}
         // By the tables' owner, before the first start and after an update. The gateway itself has no right to.
-        Some("create-tables") => return store::Store::create_tables(&env("DB", ""), insecure).await,
+        Some("create-tables") => {
+            let store = store::Store::create_tables(&env("DB", ""), insecure).await?;
+            warn(&store).await;
+            return Ok(());
+        }
         Some(_) => return Err("the only command is create-tables; without one, it runs the gateway".into()),
     }
     let needed = |name: &str, why: &str| match env(name, "") {
@@ -93,6 +97,7 @@ async fn run() -> store::Result<()> {
     let https = for_services.clone().map(tls::for_services).transpose()?;
     tokio::spawn(https::serve(web, https, node.clone(), api));
     node.start().await?;
+    warn(&node.store).await;
     let mqtt = TcpSocket::new_v4()?; // not TcpListener::bind: its backlog is 1,024
     mqtt.set_reuseaddr(true)?;
     mqtt.bind(format!("0.0.0.0:{}", env("MQTT_PORT", "1883")).parse()?)?;
@@ -133,4 +138,16 @@ async fn run() -> store::Result<()> {
     drop(mqtt);
     node.stop().await;
     Ok(())
+}
+
+/// Whoever is left from before, or uses the same database server for something else.
+async fn warn(store: &store::Store) {
+    match store.others().await {
+        Ok(others) if others.is_empty() => {}
+        Ok(others) => eprintln!(
+            "warning: these database users can stop the gateway, whatever they may read: {}. See docs/running.md",
+            others.join(", ")
+        ),
+        Err(e) => eprintln!("warning: can't tell who else uses the database server: {e}"),
+    }
 }

@@ -2,8 +2,8 @@
 
 use crate::access::{Caller, Right};
 use crate::https::{Connection, Memory};
-use crate::node::{Down, Node, Outcome};
-use crate::store::{self, Decision};
+use crate::node::{Down, Node, Outcome, QUESTION};
+use crate::store::{self, Decision, Place};
 use axum::body::{Body, HttpBody, to_bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::StatusCode;
@@ -115,7 +115,7 @@ async fn publish(
         }
         let right = Right::to_send(&x.topic);
         if !caller.may(right) {
-            return Err(forbidden(&node, &caller, right, &connection)); // and nothing of the batch is sent
+            return Err(forbidden(&node, &caller, &[right], &connection)); // and nothing of the batch is sent
         }
         let payload = match (x.payload_b64, x.payload) {
             (Some(b), _) => BASE64_STANDARD.decode(b).map_err(bad)?,
@@ -140,27 +140,99 @@ impl AsRef<[u8]> for Held {
     }
 }
 
+fn held(answer: Value, mut memory: Memory) -> Result<Response, Failure> {
+    let answer = serde_json::to_vec(&answer).map_err(|e| failed(e.into()))?;
+    drop(memory.split(memory.num_permits().saturating_sub(answer.len())));
+    Ok(([(CONTENT_TYPE, "application/json")], Bytes::from_owner(Held { answer, _memory: memory })).into_response())
+}
+
 async fn messages(
     State(node): App,
     Extension(connection): From,
     Path(client): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Response, Failure> {
-    let limit = q.get("limit").map_or(Ok(20), |x| x.parse()).map_err(bad)?;
-    if !(1..=1000).contains(&limit) {
-        return Err(bad("limit: 1 to 1000"));
-    }
-    let mut memory = turn(&node, &connection, LONGEST_ANSWER.min(limit as usize * LONGEST_MESSAGE)).await?;
+    let limit = limit(&q, 20)?;
+    let memory = turn(&node, &connection, LONGEST_ANSWER.min(limit as usize * LONGEST_MESSAGE)).await?;
     let rows = node.store.messages(&client, limit, LONGEST_ANSWER as i64).await.map_err(failed)?;
     let row = |(id, topic, payload, at)| json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode::<Vec<u8>>(payload), "at": at});
-    let answer = serde_json::to_vec(&rows.into_iter().map(row).collect::<Vec<_>>()).map_err(|e| failed(e.into()))?;
-    drop(memory.split(memory.num_permits().saturating_sub(answer.len())));
-    Ok(([(CONTENT_TYPE, "application/json")], Bytes::from_owner(Held { answer, _memory: memory })).into_response())
+    held(rows.into_iter().map(row).collect(), memory)
+}
+
+fn limit(q: &HashMap<String, String>, usual: i64) -> Result<i64, Failure> {
+    let limit = q.get("limit").map_or(Ok(usual), |x| x.parse()).map_err(bad)?;
+    if (1..=MOST as i64).contains(&limit) { Ok(limit) } else { Err(bad(format!("limit: 1 to {MOST}"))) }
+}
+
+/// Written as TXID-ID. Nothing: from the beginning.
+fn place(text: &str) -> Result<Place, Failure> {
+    let wrong = || bad("after: a place from an earlier answer, or `end`");
+    if text.is_empty() {
+        return Ok((0, 0));
+    }
+    let (txid, id) = text.split_once('-').ok_or_else(wrong)?;
+    if !text.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+        return Err(wrong());
+    }
+    Ok((txid.parse().map_err(|_| wrong())?, id.parse().map_err(|_| wrong())?))
+}
+
+/// What the devices sent, for one service after another: docs/messages.md. Each reads the answers to what it sends.
+async fn inbox(
+    State(node): App,
+    Extension(caller): Who,
+    Extension(connection): From,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, Failure> {
+    let limit = limit(&q, MOST as i64)?;
+    let written = |(txid, id): Place| format!("{txid}-{id}");
+    let after = match q.get("after").map_or("", String::as_str) {
+        "end" => {
+            let end = written(node.store.inbox_end().await.map_err(failed)?);
+            return Ok(Json(json!({"messages": [], "next": end, "more": false, "missed": false})).into_response());
+        }
+        text => place(text)?,
+    };
+    // Whoever may read few topics makes the database look at many messages for one. So that takes as much of its share as a large answer.
+    let topics = caller.reads();
+    let most = if topics.is_some() { LONGEST_ANSWER } else { LONGEST_ANSWER.min(limit as usize * LONGEST_MESSAGE) };
+    let memory = turn(&node, &connection, most).await?;
+    let new = node.store.inbox(after, topics.as_deref(), limit, LONGEST_ANSWER as i64).await.map_err(failed)?;
+    if new.ahead {
+        return Err((
+            StatusCode::CONFLICT,
+            "this place is from another database. Was this one restored? Then begin at a new place".into(),
+        ));
+    }
+    let message = |(place, client, topic, payload, at): (Place, String, String, Vec<u8>, String)| json!({"place": written(place), "client": client, "topic": topic, "payload_b64": BASE64_STANDARD.encode(payload), "at": at});
+    let messages: Vec<Value> = new.messages.into_iter().map(message).collect();
+    held(json!({"messages": messages, "next": written(new.next), "more": new.more, "missed": new.missed}), memory)
+}
+
+/// Whoever has the files takes the questions, and they are gone: docs/firmware.md.
+async fn questions(
+    State(node): App,
+    Extension(connection): From,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, Failure> {
+    let limit = limit(&q, MOST as i64)?;
+    let memory = turn(&node, &connection, limit as usize * 2 * QUESTION).await?; // before they are taken: or they would be lost
+    let taken = node.store.take_questions(limit).await.map_err(failed)?;
+    let question =
+        |(client, question, at)| json!({"client": client, "question_b64": BASE64_STANDARD.encode::<Vec<u8>>(question), "at": at});
+    held(taken.into_iter().map(question).collect(), memory)
+}
+
+async fn decisions(State(node): App, Query(q): Query<HashMap<String, String>>) -> Result<Json<Vec<Value>>, Failure> {
+    let after = q.get("after").map_or(Ok(0), |x| x.parse()).map_err(bad)?;
+    let rows = node.store.decisions(after, limit(&q, MOST as i64)?).await.map_err(failed)?;
+    rows.iter().map(|r| serde_json::from_str(r)).collect::<Result<_, _>>().map(Json).map_err(|e| failed(e.into()))
 }
 
 async fn client(State(node): App, Path(client): Path<String>) -> Result<Json<Value>, Failure> {
     let owners = node.store.owners(&[&client]).await.map_err(failed)?;
-    Ok(Json(json!({"client": client, "node": owners.get(&client)})))
+    let (released, blocked, kind) = node.store.about(&client).await.map_err(failed)?;
+    Ok(Json(json!({"client": client, "node": owners.get(&client), "released": released, "blocked": blocked, "kind": kind})))
 }
 
 /// Release, hold, shut out or let in. The database keeps who did it.
@@ -218,10 +290,12 @@ async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Fail
     Ok(Json([]))
 }
 
-fn forbidden(node: &Node, caller: &Caller, right: Right, connection: &Connection) -> Failure {
+/// `rights`: any of these would do.
+fn forbidden(node: &Node, caller: &Caller, rights: &[Right], connection: &Connection) -> Failure {
+    let names = rights.iter().map(|r| r.name()).collect::<Vec<_>>();
     node.count("http_forbidden", 1);
-    eprintln!("refused: {} has no right to {}, from {}", caller.name, right.name(), connection.from);
-    (StatusCode::FORBIDDEN, format!("this needs the right `{}`", right.name()))
+    eprintln!("refused: {} has no right to {}, from {}", caller.name, names.join(" or "), connection.from);
+    (StatusCode::FORBIDDEN, format!("this needs the right `{}`", names.join("` or `")))
 }
 
 /// Many callers send the whole body before they read an answer. If nobody took it, they would see a broken connection instead.
@@ -232,7 +306,7 @@ async fn throw_away(mut body: Body, connection: Arc<Connection>) {
 
 /// The token, its right, and room in the memory, before anything of the body is read.
 async fn check(
-    State((node, right)): State<(Arc<Node>, Option<Right>)>,
+    State((node, rights)): State<(Arc<Node>, &'static [Right])>,
     Extension(connection): From,
     mut request: Request,
     next: Next,
@@ -247,14 +321,12 @@ async fn check(
         return (StatusCode::SERVICE_UNAVAILABLE, [(CONNECTION, "close")], "this service has too many connections")
             .into_response();
     }
-    if let Some(right) = right
-        && !caller.may(right)
-    {
-        return forbidden(&node, &caller, right, &connection).into_response();
+    if !rights.is_empty() && !rights.iter().any(|&r| caller.may(r)) {
+        return forbidden(&node, &caller, rights, &connection).into_response();
     }
     request.extensions_mut().insert(caller);
     let (parts, body) = request.into_parts();
-    let longest = if right == Some(Right::Node) { LONGEST_FROM_A_NODE } else { LONGEST_REQUEST };
+    let longest = if rights == [Right::Node] { LONGEST_FROM_A_NODE } else { LONGEST_REQUEST };
     let bytes = body.size_hint().exact().map_or(longest, |n| n as usize); // it needn't say how long it is
     let room = if bytes > longest {
         Err((StatusCode::PAYLOAD_TOO_LARGE, format!("{longest} bytes at most")))
@@ -281,30 +353,33 @@ async fn check(
 
 /// The back end's side. docs/security.md says why the rights are cut like this.
 pub fn api(node: Arc<Node>) -> Router {
-    let with = |right| from_fn_with_state((node.clone(), Some(right)), check);
+    let any = |rights: &'static [Right]| from_fn_with_state((node.clone(), rights), check);
     let decision = |d| async move |State(n): App, Extension(who): Who, Path(c): Path<String>| decide(n, who, c, d).await;
     let many = |d| async move |State(n): App, Extension(who): Who, body: Bytes| decide_many(n, who, body, d).await;
     let ready = async |State(node): App| if node.stopping() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     Router::new()
         // The right depends on each message's topic.
-        .route("/publish", post(publish).route_layer(from_fn_with_state((node.clone(), None), check)))
-        .route("/messages/{client}", get(messages).route_layer(with(Right::Read)))
-        .route("/clients/{client}", get(client).route_layer(with(Right::Observe)))
-        .route("/stats", get(async |State(n): App| Json(n.stats())).route_layer(with(Right::Observe)))
+        .route("/publish", post(publish).route_layer(any(&[])))
+        .route("/messages/{client}", get(messages).route_layer(any(&[Right::Read])))
+        .route("/clients/{client}", get(client).route_layer(any(&[Right::Observe, Right::Register, Right::Configure])))
+        .route("/inbox", get(inbox).route_layer(any(&[Right::Read, Right::Register, Right::Configure, Right::Observe])))
+        .route("/firmware/questions", post(questions).route_layer(any(&[Right::Firmware])))
+        .route("/decisions", get(decisions).route_layer(any(&[Right::Audit])))
+        .route("/stats", get(async |State(n): App| Json(n.stats())).route_layer(any(&[Right::Observe])))
         // What makes a device safer needs less than what gives it more.
-        .route("/released/{client}", put(decision(Decision::Release)).route_layer(with(Right::Release)))
-        .route("/released/{client}", delete(decision(Decision::Hold)).route_layer(with(Right::Restrict)))
-        .route("/blocked/{client}", put(decision(Decision::ShutOut)).route_layer(with(Right::Restrict)))
-        .route("/blocked/{client}", delete(decision(Decision::LetIn)).route_layer(with(Right::Release)))
-        .route("/release", post(many(Decision::Release)).route_layer(with(Right::Release)))
-        .route("/hold", post(many(Decision::Hold)).route_layer(with(Right::Restrict)))
-        .route("/shut-out", post(many(Decision::ShutOut)).route_layer(with(Right::Restrict)))
-        .route("/let-in", post(many(Decision::LetIn)).route_layer(with(Right::Release)))
-        .route("/kind/{client}/{kind}", put(set_kind).route_layer(with(Right::Release)))
-        .route("/alarms", get(alarms).route_layer(with(Right::Observe)))
-        .route("/alarms/close", post(close_alarms).route_layer(with(Right::Release)))
-        .route("/internal/deliver", post(deliver).route_layer(with(Right::Node)))
-        .route("/internal/taken-over", post(taken_over).route_layer(with(Right::Node)))
+        .route("/released/{client}", put(decision(Decision::Release)).route_layer(any(&[Right::Release])))
+        .route("/released/{client}", delete(decision(Decision::Hold)).route_layer(any(&[Right::Restrict])))
+        .route("/blocked/{client}", put(decision(Decision::ShutOut)).route_layer(any(&[Right::Restrict])))
+        .route("/blocked/{client}", delete(decision(Decision::LetIn)).route_layer(any(&[Right::Release])))
+        .route("/release", post(many(Decision::Release)).route_layer(any(&[Right::Release])))
+        .route("/hold", post(many(Decision::Hold)).route_layer(any(&[Right::Restrict])))
+        .route("/shut-out", post(many(Decision::ShutOut)).route_layer(any(&[Right::Restrict])))
+        .route("/let-in", post(many(Decision::LetIn)).route_layer(any(&[Right::Release])))
+        .route("/kind/{client}/{kind}", put(set_kind).route_layer(any(&[Right::Release])))
+        .route("/alarms", get(alarms).route_layer(any(&[Right::Observe])))
+        .route("/alarms/close", post(close_alarms).route_layer(any(&[Right::Release])))
+        .route("/internal/deliver", post(deliver).route_layer(any(&[Right::Node])))
+        .route("/internal/taken-over", post(taken_over).route_layer(any(&[Right::Node])))
         .route("/ready", get(ready)) // for load balancers, which have no token
         .layer(DefaultBodyLimit::disable()) // `check` has one
         .with_state(node)

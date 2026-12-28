@@ -225,7 +225,7 @@ The first three only a modem has. So they are a part of their own, `cellular`.
 ## 6. What the cloud does with it
 
 - **The gateway** stores a report like any message, and doesn't read it. A held device may send 5 MB of them in a day, counted apart from the rest ([limits.md](limits.md#1-the-device-watches-itself)).
-- **Monitoring reads them** through [a view of its own](messages.md#only-the-health-reports), and sees nothing else that the devices send. It answers nothing.
+- **Monitoring reads them** [with the right `observe`](messages.md#only-the-health-reports), and sees nothing else that the devices send. It answers nothing.
 - **Alarm on few things first:** `app.done` that stands still while `expected` rises; anything in `problems`; and silence. Collect the rest until you know what is normal.
 - **Silence:** a device that is connected but has sent no report for two of its `interval_s` and a keep-alive is broken inside.
 - **The interval** is set for each device with a change of the reconciled configuration, `{"interval_s": 900}` in the domain `health`: from 300 to 86,400 s. Often while somebody examines a device, seldom on a costly link. `{}` gives the product's own back.

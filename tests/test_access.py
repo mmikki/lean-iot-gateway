@@ -24,8 +24,9 @@ from conftest import ACCESS, TOKEN, Gateway, Raw, wait_for
 from pki import certificate
 
 BODY = json.dumps([{"client": "nobody", "topic": "cmd", "payload": "x"}]).encode()
-CALLS = [       # every path and method there is, and the one right for it
-    ("GET", "/stats", None, "observe"), ("GET", "/clients/x", None, "observe"), ("GET", "/messages/x", None, "read"),
+CALLS = [       # every path and method there is, and the right for it. Or several: any of them will do
+    ("GET", "/stats", None, "observe"), ("GET", "/clients/x", None, "observe register configure"), ("GET", "/messages/x", None, "read"),
+    ("GET", "/inbox", None, "read register configure observe"), ("POST", "/firmware/questions", b"", "firmware"), ("GET", "/decisions", None, "audit"),
     ("PUT", "/released/x", None, "release"), ("DELETE", "/released/x", None, "restrict"),
     ("PUT", "/blocked/x", None, "restrict"), ("DELETE", "/blocked/x", None, "release"),
     ("POST", "/release", b"[]", "release"), ("POST", "/hold", b"[]", "restrict"), ("POST", "/shut-out", b"[]", "restrict"),
@@ -50,12 +51,12 @@ def status(node, method, path, body=None, authorization=None, context=None):
 @pytest.mark.parametrize("method, path, body, right", CALLS, ids=lambda x: x if isinstance(x, str) else "")
 def test_each_call_needs_its_right(nodes, method, path, body, right):
     for name in [*tokens.RIGHTS, "node"]:
-        assert status(nodes[0], method, path, body, f"Bearer {TOKEN[name]}") == (200 if name == right else 403), name
+        assert status(nodes[0], method, path, body, f"Bearer {TOKEN[name]}") == (200 if name in right.split() else 403), name
 
 
 @pytest.mark.parametrize("method, path, body, right", CALLS, ids=lambda x: x if isinstance(x, str) else "")
 def test_no_call_without_a_valid_token(nodes, method, path, body, right):
-    good = TOKEN[right]
+    good = TOKEN[right.split()[0]]
     for wrong in (None, "Bearer ", "Bearer", good, f"Basic {base64.b64encode(good.encode()).decode()}", f"Bearer {good[:-1]}", f"Bearer {good}x",
                   f"Bearer {good.swapcase()}", f"Bearer {hashlib.sha256(good.encode()).hexdigest()}", "Bearer " + "x" * 5000):
         assert status(nodes[0], method, path, body, wrong) == 401, wrong
@@ -112,31 +113,100 @@ READS = ["SELECT 1 FROM kind", "SELECT 1 FROM fleet", "SELECT 1 FROM device_kind
 
 @pytest.mark.parametrize("user, allowed", [
     ("node1", {"SELECT 1 FROM message", "SELECT 1 FROM firmware_question", "SELECT 1 FROM released", "SELECT message_days()", *READS,
-               "SELECT 1 FROM alarm"}),
-    ("service1", {"SELECT 1 FROM inbox", "SELECT 1 FROM released", "SELECT 1 FROM retention", *READS, "SELECT 1 FROM alarm"}),
-    ("auditor1", {"SELECT 1 FROM decision", "SELECT 1 FROM alarm"}),
-    ("firmware1", {"SELECT 1 FROM firmware_question", "DELETE FROM firmware_question"}),
+               "SELECT 1 FROM alarm", "SELECT 1 FROM decision", "SELECT 1 FROM retention", "DELETE FROM firmware_question"}),
 ])
 def test_what_a_database_user_may_not_do(nodes, user, allowed):
     with psycopg.connect(os.environ["NODE_DB"].replace("node1", user), autocommit=True) as c:
         today = f"message_{dt.datetime.now(dt.UTC):%Y%m%d}"
-        statements = ["SELECT 1 FROM inbox", "SELECT 1 FROM retention", "UPDATE retention SET days = 1", "SELECT message_days()",
+        statements = ["SELECT 1 FROM retention", "UPDATE retention SET days = 1", "SELECT message_days()",
                       f"DROP TABLE {today}", f"DELETE FROM {today}", "TRUNCATE message", "SELECT 1 FROM message",
                       "SELECT 1 FROM released", "SELECT 1 FROM decision", "UPDATE decision SET caller = 'x'",
                       "DELETE FROM decision", "DELETE FROM message", "UPDATE message SET topic = 'x'", "DROP TABLE message",
                       "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)",
                       *READS, "SELECT 1 FROM alarm", "UPDATE kind SET hold_s = 1e9", "UPDATE fleet SET held = 1", "DELETE FROM alarm",
                       "UPDATE alarm SET held = false", "SELECT 1 FROM firmware_question", "DELETE FROM firmware_question",
-                      "INSERT INTO firmware_question VALUES ('x', '')" if user != "node1" else "TRUNCATE firmware_question"]
-        if user != "node1":
-            statements += ["INSERT INTO released VALUES ('x')", "DELETE FROM blocked", "UPDATE node SET url = 'x'", "SELECT 1 FROM node",
-                           "UPDATE alarm SET closed_at = now()", "DELETE FROM device_kind"]
+                      "TRUNCATE firmware_question", "CREATE TEMP TABLE x (x int)"]
         for sql in statements:
             if sql in allowed:
                 c.execute(sql)
             else:
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     c.execute(sql)
+
+
+def test_only_nodes_have_a_way_into_the_database(nodes, db, tmp_path):
+    """Until 28 December 2026 services had users of their own, who may only read. Each could stop the gateway: docs/service-access.md."""
+    db.execute("CREATE DATABASE before")
+    older = os.environ["DB"].replace("dbname=postgres", "dbname=before")
+
+    def make():
+        return subprocess.run(["lean-iot-gateway", "create-tables"], env={**os.environ, "DB": older}, check=True, timeout=20,
+                              capture_output=True, text=True).stderr
+    with psycopg.connect(older, autocommit=True) as c:
+        make()
+        c.execute("CREATE VIEW inbox AS SELECT * FROM message; CREATE ROLE lean_backend; CREATE ROLE lean_firmware; CREATE ROLE lean_auditor; "
+                  "GRANT SELECT ON inbox, released TO lean_backend; GRANT SELECT, UPDATE (asked_at) ON firmware_question TO lean_firmware; "
+                  "GRANT SELECT ON decision TO lean_auditor; CREATE ROLE service1 LOGIN IN ROLE lean_backend; "
+                  "GRANT CONNECT, TEMP ON DATABASE before TO PUBLIC")
+        psycopg.connect(older.replace("user=postgres", "user=service1")).close()
+        assert "service1" in make()
+        assert c.execute("SELECT to_regclass('inbox')").fetchone() == (None,)
+    assert db.execute("SELECT rolname FROM pg_roles WHERE rolname LIKE 'lean%'").fetchall() == [("lean_gateway",)]
+    with pytest.raises(psycopg.OperationalError, match="permission denied for database"):
+        psycopg.connect(older.replace("user=postgres", "user=service1"))
+    # From another database on the same server it can still take the locks and the transaction numbers. So the gateway says who is there.
+    psycopg.connect(older.replace("user=postgres", "user=service1").replace("dbname=before", "dbname=template1")).close()
+
+    def warnings():
+        with (tmp_path / "log").open("w") as log:
+            Gateway(18833, 18083, DB=older.replace("user=postgres", "user=node1"), stderr=log).stop()
+        return [line for line in (tmp_path / "log").read_text().splitlines() if "can stop the gateway" in line]
+    assert len(warnings()) == 1 and "service1" in warnings()[0]
+    db.execute("DROP ROLE service1")
+    assert warnings() == []
+    db.execute("DROP DATABASE before")
+
+
+def test_a_service_reads_the_answers_to_what_it_sends(nodes, name, stored):
+    d = Raw(nodes[0].mqtt, name)
+    start = nodes[0].call("GET", "/inbox?after=end")["next"]
+    for topic in ("register", "cfg/state", "health", "telemetry", "x/health", "healthy"):
+        d.publish(f"d2c/{name}/{topic}", b"x")
+    stored(name, 6)
+    asks = {"register": ["register", "cfg/state"], "configure": ["register", "cfg/state"], "observe": ["health"],
+            "read": ["register", "cfg/state", "health", "telemetry", "x/health", "healthy"]}
+
+    def read(right):
+        got = nodes[1].call("GET", f"/inbox?after={start}", token=right)
+        return [x["topic"].removeprefix(f"d2c/{name}/") for x in got["messages"] if x["client"] == name]
+    wait_for(lambda: len(read("read")) == 6, what="messages")
+    assert {right: read(right) for right in asks} == asks
+
+
+def test_what_is_known_of_a_device(nodes, name):
+    def known(who):
+        return nodes[0].call("GET", f"/clients/{name}", token=who)
+    assert known("register") == {"client": name, "node": None, "released": True, "blocked": False, "kind": "default"}
+    nodes[0].call("PUT", f"/blocked/{name}")
+    nodes[0].call("PUT", f"/kind/{name}/usual")
+    assert known("observe") == {"client": name, "node": None, "released": False, "blocked": True, "kind": "usual"}
+
+
+def test_the_record_can_be_read(nodes, db, name):
+    """What is new comes after ten seconds: then no earlier one can still appear."""
+    last = db.execute("SELECT coalesce(max(id), 0) FROM decision").fetchone()[0]
+    nodes[0].call("DELETE", f"/released/{name}", token="restrict")
+    nodes[0].call("PUT", f"/released/{name}", token="release")
+
+    def read():
+        return nodes[1].call("GET", f"/decisions?after={last}", token="audit")
+    assert read() == []
+    db.execute("UPDATE decision SET at = at - interval '11 seconds' WHERE client_id = %s", (name,))
+    got = read()
+    assert [(r["caller"], r["what"], r["client"]) for r in got] == [("restrict", "hold", name), ("release", "release", name)]
+    assert got[0]["id"] < got[1]["id"] and got[0]["at"] <= got[1]["at"]
+    assert nodes[1].call("GET", f"/decisions?after={last}&limit=1", token="audit") == got[:1]
+    assert nodes[1].call("GET", f"/decisions?after={got[1]['id']}", token="audit") == []
 
 
 # Tokens change

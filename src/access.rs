@@ -24,11 +24,12 @@ pub enum Right {
     Maintain,
     Restrict,
     Release,
+    Audit,
     Node,
 }
 use Right::*;
 
-const NAMES: [(&str, Right); 10] = [
+const NAMES: [(&str, Right); 11] = [
     ("observe", Observe),
     ("read", Read),
     ("register", Register),
@@ -38,6 +39,7 @@ const NAMES: [(&str, Right); 10] = [
     ("maintain", Maintain),
     ("restrict", Restrict),
     ("release", Release),
+    ("audit", Audit),
     ("node", Node),
 ];
 
@@ -68,6 +70,21 @@ pub struct Caller {
 impl Caller {
     pub fn may(&self, right: Right) -> bool {
         self.rights.contains(&right)
+    }
+
+    /// The first levels of the topics below d2c/{serial}/ that it may read: the answers to what it sends. None: all.
+    pub fn reads(&self) -> Option<Vec<&'static str>> {
+        if self.may(Read) {
+            return None;
+        }
+        let mut topics = Vec::new();
+        if self.may(Register) || self.may(Configure) {
+            topics.extend(["register", "cfg", "config"]);
+        }
+        if self.may(Observe) {
+            topics.push("health");
+        }
+        Some(topics)
     }
 }
 

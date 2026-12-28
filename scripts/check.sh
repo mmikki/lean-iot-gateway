@@ -36,9 +36,9 @@ pod_up() {        # pod_up OPTIONS...: the pod $pod with a new database. It goes
         $postgres -c max_connections=200 || return 1
     # Over TCP: while it sets itself up, it answers on its Unix socket only.
     local n; for n in {1..150}; do podman exec "$pod-db" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done
-    # As in real life: the tables' owner makes them, and the others have users with fewer rights.
+    # As in real life: the tables' owner makes them, and the nodes' user has fewer rights. Nobody else has one.
     in_pod --rm $image:tests lean-iot-gateway create-tables && podman exec "$pod-db" psql -qU postgres -v ON_ERROR_STOP=1 \
-        -c 'CREATE ROLE node1 LOGIN IN ROLE lean_gateway' -c 'CREATE ROLE service1 LOGIN IN ROLE lean_backend' -c 'CREATE ROLE firmware1 LOGIN IN ROLE lean_firmware' -c 'CREATE ROLE auditor1 LOGIN IN ROLE lean_auditor'
+        -c 'CREATE ROLE node1 LOGIN IN ROLE lean_gateway'
 }
 in_pod() { podman run --pod "$pod" -e DB="host=127.0.0.1 user=postgres dbname=postgres" -e NODE_DB="host=127.0.0.1 user=node1 dbname=postgres" "$@"; }
 

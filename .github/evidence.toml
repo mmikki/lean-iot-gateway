@@ -1,8 +1,8 @@
 # The evidence pack's adapter (mmikki/dev-process, evidence/README.md): the areas a change can touch, in order, the first match
 # wins; their markers; what CI can't test; and the gate log's rules.
 #
-# There is no [contract]: the pack reads no Rust. What others depend on is the HTTP interface (src/api.rs), the topics
-# (src/limits.rs) and the view `inbox` (schema.sql). All three are in sensitive areas, so a change to one is always flagged.
+# There is no [contract]: the pack reads no Rust. What others depend on is the HTTP interface (src/api.rs) and the topics
+# (src/limits.rs). Both are in sensitive areas, so a change to one is always flagged.
 
 # What decides whether a change is good.
 [areas.process]

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import mqtt as m
 import pytest
 from conftest import Raw, wait_for
-from secure import answer, ask, call, is_closed, request, stats, tls
+from secure import answer, ask, call, device, is_closed, request, stats, tls
 
 MB = 1 << 20
 
@@ -185,6 +185,42 @@ def test_a_service_that_takes_all_it_can(start, db, client):
         t.join(60)
     print(f"{took:.0f} MB, {len(done)} calls, the slowest hold {max(held):.2f} s")
     assert took < 400 and max(held) < 1                             # 60 to 220 MB on a laptop. Without the limits: 4 GB
+    assert set(done) <= {200, 503} and done.count(200) > 20
+
+
+@pytest.mark.parametrize("right, limit", [("read", 1000), ("observe", 1)], ids=["all of it", "what it may see of it"])
+def test_a_service_that_reads_all_it_can(start, home, db, stored, right, limit):
+    """On all its connections it reads the inbox from the beginning, again and again. Until services read through the gateway, one with a
+    database user could stop the gateway with less: docs/service-access.md."""
+    g, serial = start(14), f"mem-{uuid.uuid4().hex[:8]}"
+    store(db, "many", 200, 100_000)
+    end, done, slow = time.monotonic() + 8, [], {"hold": [], "store": []}
+
+    def greedy(_):
+        with tls(g) as s:
+            s.settimeout(60)
+            while time.monotonic() < end:
+                done.append(ask(s, "GET", f"/inbox?limit={limit}", right)[0])
+
+    threads = [threading.Thread(target=greedy, args=(i,), daemon=True) for i in range(100)]
+    for t in threads:
+        t.start()
+    assert call(g, "PUT", "/released/PORT-1", "release")[0] == 200
+    d, n = device(home, g, "PORT-1"), 0
+    before = db.execute("SELECT count(*) FROM message WHERE client_id = 'PORT-1'").fetchone()[0]
+    while time.monotonic() < end:
+        began = time.monotonic()
+        assert call(g, "DELETE", f"/released/{serial}", "restrict")[0] == 200
+        slow["hold"].append(time.monotonic() - began)
+        began, n = time.monotonic(), n + 1
+        d.publish("d2c/PORT-1/x", b"x")
+        stored("PORT-1", before + n)
+        slow["store"].append(time.monotonic() - began)
+        time.sleep(0.2)
+    for t in threads:
+        t.join(60)
+    print(f"{len(done)} calls, the slowest hold {max(slow['hold']):.2f} s, the slowest store {max(slow['store']):.2f} s")
+    assert max(slow["hold"]) < 1 and max(slow["store"]) < 1
     assert set(done) <= {200, 503} and done.count(200) > 20
 
 

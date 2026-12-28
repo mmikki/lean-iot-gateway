@@ -28,7 +28,7 @@ Three of its rules make this easy:
 
 ## What it cost to store them
 
-Until this change, the service that has the files found the questions among all other messages in the view [`inbox`](messages.md), and answered with `POST /publish`.
+Until this change, the service that has the files found the questions among [all other messages](messages.md), and answered with `POST /publish`.
 Measured on a laptop on 28 December 2026, with simulated devices and a simple service that looks every 20 ms:
 
 | Devices at once, 20 questions a second each | Answers a second | Half within | 99% within |
@@ -48,7 +48,7 @@ which is 391 questions:
 - **For a quiet fleet that is a lot.** Devices that send one message an hour need 16 days to send as many as one update does.
 - **It would have set off a false alarm.** The gateway warns when a day's messages take twice as much as on the largest day before, and more than 1 GB ([`growth`](limits.md#5-many-at-once)).
   Updating 100,000 devices in a few days does that. An alarm that comes with every update is soon ignored.
-- **Every other service read past them,** as all read the same view.
+- **Every other service read past them,** as all read the same messages.
 - **The firmware service could read everything** that devices send, though it is the one that [meets the most hostile input](security.md#programs).
 
 ## The table for questions
@@ -61,7 +61,9 @@ sequenceDiagram
     participant F as Firmware service
     D->>G: fw/get: 1.3.0, B, from 512
     G->>Q: this device's row, new or replaced
-    F->>Q: take the waiting rows away
+    F->>G: POST /firmware/questions
+    G->>Q: take the waiting rows away
+    G->>F: the questions
     F->>F: may this device have it? read the piece
     F->>G: POST /publish: fw/1.3.0/B/512
     G->>D: 512 bytes
@@ -77,17 +79,16 @@ sequenceDiagram
 - **Apart from the messages.** If the service holds up this table, telemetry is stored all the same.
 - **The gateway doesn't read the question.** It only drops one of more than 1,024 bytes, ten times what the reference firmware sends.
 
-**The service takes questions** and deletes them in one step. Several services can do so at the same time:
+**The service takes questions** with `POST /firmware/questions?limit=1000`, from any node. Then they are gone from the table. Several services can do so at the same time, and none gets one that another has:
 
-```sql
-DELETE FROM firmware_question WHERE client_id IN (
-    SELECT client_id FROM firmware_question ORDER BY asked_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
-RETURNING client_id, question, asked_at;
+```json
+[{"client": "SN-1", "question_b64": "eyJ2ZXJzaW9uIjouLi59", "at": "2026-12-28T12:00:00.123456Z"}]
 ```
 
-If it crashes before it answers, the device asks again. It answers with `POST /publish`, and needs the right `firmware`.
+If it crashes before it answers, the device asks again. It answers with `POST /publish`.
 
-**A database role of its own,** `lean_firmware`, which can read these questions and take them away, and nothing else. The service then sees no telemetry and no registrations.
+**A right of its own,** `firmware`, for both calls and nothing else. The service then sees no telemetry and no registrations. Until 28 December 2026 it took them from the database with a user of its own:
+[why that has changed](service-access.md).
 
 **What stays the same:** a held device may ask, as its update may be the repair. What it asks counts for its limits of the day.
 The reference firmware asks at QoS 0. A question at QoS 1 is acknowledged in its turn among the device's messages, as MQTT wants it. **That doesn't say that it is in the
@@ -109,9 +110,8 @@ It isn't part of the gateway. lean-iot-cloud-demo has one to copy (`piece()` in
 
 - **Give a file only to a device that was ordered to take it.** It is signed, but not encrypted.
 - **Take the question as a stranger's input:** at most 256 bytes, the version and the place from a list, never a path, and a limit on `len`.
-- **Use the database user** with the role `lean_firmware`, and a token with the right `firmware` alone ([how](running.md)).
+- **Use a token** with the right `firmware` alone ([how](running.md#3-the-tokens)).
 - **Look again at once** after taking some, and every 20 ms or so when there are none.
-- **End each transaction quickly.** While it holds rows, new questions wait, though no messages do.
 - **Leave out questions older than a minute.** The device has asked again since.
 - **Update in waves,** a few devices first. 1,000 at once ask up to 20,000 times a second.
 
@@ -139,7 +139,7 @@ It isn't part of the gateway. lean-iot-cloud-demo has one to copy (`piece()` in
 | A question reaches the service, from either of two nodes, and the answer the device, also a held one. Nothing of it is in `message` | [test_firmware.py](../tests/test_firmware.py) |
 | Only a device's newest question is there. Two services answer none twice | The same |
 | Somebody holds up the table: messages are stored and acknowledged all the same, in their order | The same |
-| The role `lean_firmware` can read nothing else | [test_access.py](../tests/test_access.py) |
+| The right `firmware` allows nothing else | [test_access.py](../tests/test_access.py) |
 | A fast update isn't a flood. Questions without end still end in an alarm and a hold, and a few of them don't hide a flood | [tests.rs](../src/tests.rs) |
 | **The real firmware updates itself through the gateway** | [firmware.py](../tests/firmware.py), run by `scripts/check.sh firmware`, on a developer's computer only |
 
@@ -151,7 +151,7 @@ sure of it 15 seconds after the order. Then it was released and took another ver
 
 On 28 December 2026:
 
-1. **A table of its own.** It is little to build, and `inbox` is easier to change now, before anybody reads it for this.
+1. **A table of its own.** It is little to build, and what services read is easier to change now, before anybody reads it for this.
 2. **Slowed questions don't count towards the hold,** together with the table.
-3. **A role of its own for the service.** It costs a line for whoever sets up the database, and keeps private data from the service that meets strangers.
+3. **A role of its own in the database for the service.** The same day it became [a right](service-access.md) instead. Both keep private data from the service that meets strangers.
 4. **The test with the real firmware comes now,** as the last step. "Never tried" is the weakest point of this need, and an update is how a broken device is repaired.

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 850" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="The system&#x27;s zones: makers, the field, the edge, the private network and operations, with eight numbered links between them.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 850" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="The system&#x27;s zones: makers, the field, the edge, the private network and operations, with seven numbered links between them.">
   <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f2933"/></marker></defs>
   <rect width="1100" height="850" fill="#ffffff"/>
   <rect x="20" y="15" width="1060" height="115" fill="#eef0f2"/>
@@ -89,10 +89,6 @@
   <circle cx="460" cy="520" r="11" fill="#1d4ed8"/>
   <text x="460" y="524.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">5</text>
   <text x="477" y="511" font-size="12" text-anchor="start" fill="#1f2933">HTTPS, a token for each</text>
-  <polyline points="240,602 330,602" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <circle cx="281" cy="602" r="11" fill="#1d4ed8"/>
-  <text x="281" y="606.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">6</text>
-  <text x="285" y="632" font-size="12" text-anchor="middle" fill="#1f2933">reads only</text>
   <rect x="20" y="670" width="1060" height="165" fill="#e8eef9"/>
   <text x="1068" y="825" font-size="13" text-anchor="end" fill="#2a4365" font-weight="600">Operations: people</text>
   <rect x="330" y="710" width="600" height="50" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
@@ -104,7 +100,7 @@
   <polyline points="887,710 887,645" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
   <polyline points="930,735 1012,735 1012,645" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
   <circle cx="1012" cy="695" r="11" fill="#1d4ed8"/>
-  <text x="1012" y="699.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">7</text>
+  <text x="1012" y="699.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">6</text>
   <text x="1027" y="692" font-size="12" text-anchor="start" fill="#1f2933">two</text>
   <text x="1027" y="706" font-size="12" text-anchor="start" fill="#1f2933">people</text>
   <rect x="40" y="710" width="200" height="50" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
@@ -112,7 +108,7 @@
   <text x="140.0" y="749.0" font-size="12" text-anchor="middle" fill="#1f2933">nodes, secrets, certificates</text>
   <polyline points="60,710 60,690 30,690 30,380 90,380" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>
   <circle cx="30" cy="540" r="11" fill="#1d4ed8"/>
-  <text x="30" y="544.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">8</text>
+  <text x="30" y="544.5" font-size="13" text-anchor="middle" fill="#ffffff" font-weight="600">7</text>
   <rect x="330" y="785" width="105" height="34" rx="6" fill="#ffffff" stroke="#1f2933" stroke-width="1.5"/>
   <text x="382.5" y="807.0" font-size="14" text-anchor="middle" fill="#1f2933" font-weight="600">Operator</text>
   <polyline points="382,785 382,760" fill="none" stroke="#1f2933" stroke-width="1.5" marker-end="url(#arrow)"/>

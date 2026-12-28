@@ -1,8 +1,10 @@
 """Questions for new software, and the service that answers them: docs/firmware.md."""
 
+import base64
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import mqtt as m
 import psycopg
@@ -10,21 +12,19 @@ import pytest
 from conftest import DB, Raw, wait_for
 from crazy import causes, count, is_released
 
-# As in docs/firmware.md
-TAKE = """DELETE FROM firmware_question WHERE client_id IN (
-    SELECT client_id FROM firmware_question ORDER BY asked_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
-RETURNING client_id, question, asked_at"""
 LOOK = "SELECT client_id, question FROM firmware_question ORDER BY client_id"
 FILE = os.urandom(2_000)
 
 
 class Service:
-    def __init__(self, node):
-        self.node = node
-        self.db = psycopg.connect(os.environ["NODE_DB"].replace("node1", "firmware1"), autocommit=True)
+    """As docs/firmware.md says."""
 
-    def take(self):
-        return [(client, bytes(question)) for client, question, _ in self.db.execute(TAKE).fetchall()]
+    def __init__(self, node, db):
+        self.node, self.db = node, db
+
+    def take(self, limit=1000):
+        return [(q["client"], base64.b64decode(q["question_b64"])) for q in
+                self.node.call("POST", f"/firmware/questions?limit={limit}", b"", "firmware")]
 
     def waiting(self):
         """Without taking them: from where each device wants the next piece."""
@@ -40,9 +40,7 @@ class Service:
 @pytest.fixture
 def service(nodes, db):
     db.execute("DELETE FROM firmware_question")
-    s = Service(nodes[0])
-    yield s
-    s.db.close()
+    return Service(nodes[0], db)
 
 
 @pytest.fixture
@@ -88,14 +86,18 @@ def test_only_the_newest_question_counts(nodes, qos1, service, name):
 
 
 def test_two_services_answer_nothing_twice(nodes, service, name):
-    other = Service(nodes[1])
-    for n in (name, name + "a", name + "b"):
-        ask(Raw(nodes[0].mqtt, n), n, 0)
-    wait_for(lambda: len(service.waiting()) == 3, what="questions")
-    with service.db.transaction():
-        assert len(service.take()) == 3
-        assert other.take() == []                                   # and it doesn't wait for the first
-    assert other.take() == []
+    other = Service(nodes[1], service.db)
+    service.db.execute("INSERT INTO firmware_question (client_id, question) SELECT %s || i, '{}' FROM generate_series(1, 5000) i", (name,))
+
+    def take_all(s):
+        got = []
+        while some := s.take(50):
+            got += some
+        return got
+    with ThreadPoolExecutor(6) as pool:
+        got = [list(x) for x in pool.map(take_all, [service, other] * 3)]
+    taken = [client for some in got for client, _ in some]
+    assert len(taken) == len(set(taken)) == 5000 and sum(map(bool, got)) > 1
 
 
 def test_a_slow_service_holds_up_no_messages(qos1, service, stuck, db, name):

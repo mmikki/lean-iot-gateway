@@ -12,8 +12,6 @@ import time
 import urllib.request
 from pathlib import Path
 
-import psycopg
-
 SERIAL, KEYS = os.environ.get("SERIAL", "DEMO-0001"), Path("/keys")
 TOKEN = {"Authorization": "Bearer " + (KEYS / "access/everything").read_text().strip()}
 STARTED = time.monotonic()
@@ -151,8 +149,7 @@ def from_cbor(data):
 class BackEnd:
     def __init__(self, node):
         self.node, self.ids, self.result = node, 0, "hold"
-        self.db = psycopg.connect(os.environ["NODE_DB"].replace("node1", "service1"), autocommit=True)
-        self.place, self.got, self.domains = ("0", 0), [], {}
+        self.place, self.got, self.domains = "", [], {}
         self.answers = True                                         # each registration
         self.want = {}                                              # each domain's configuration
 
@@ -162,9 +159,18 @@ class BackEnd:
 
     def read(self):
         """Handles what is new. Every answer that the device needs is sent from here, as from a real service."""
-        rows = self.db.execute("SELECT txid::text, id, topic, payload FROM inbox WHERE (txid, id) > (%s::xid8, %s) ORDER BY txid, id", self.place)
-        for txid, ident, topic, payload in rows.fetchall():
-            self.place, kind = (txid, ident), topic.removeprefix(f"d2c/{SERIAL}/")
+        more = True
+        while more:
+            try:
+                answer = self.node.ask("GET", f"/inbox?after={self.place}")
+            except OSError:
+                return                                              # the node or its database is away: next time
+            self.place, more = answer["next"], answer["more"]
+            self.handle(answer["messages"])
+
+    def handle(self, messages):
+        for x in messages:
+            kind, payload = x["topic"].removeprefix(f"d2c/{SERIAL}/"), base64.b64decode(x["payload_b64"])
             self.got.append((kind, payload))
             if kind == "register":
                 self.registration = json.loads(payload)

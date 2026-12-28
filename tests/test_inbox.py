@@ -1,42 +1,41 @@
 """How services read what the devices sent, and how old messages go: docs/messages.md."""
 
+import base64
 import datetime as dt
-import json
 import os
 import subprocess
 import time
+import urllib.error
 
 import psycopg
 import pytest
 from conftest import DB, Gateway, Raw, wait_for
 
-# As in docs/messages.md
-READ = """SELECT txid::text, id, client_id, payload FROM inbox WHERE (txid, id) > (%s::xid8, %s) ORDER BY txid, id LIMIT %s"""
-MISSED = "SELECT (lost_txid, lost_id) > (%s::xid8, %s) FROM retention"
-STORE = "INSERT INTO message (client_id, topic, payload, received_at) VALUES (%s, 'd2c/x/t', %s, now()) RETURNING txid::text, id"
+STORE = "INSERT INTO message (client_id, topic, payload, received_at) VALUES (%s, 'd2c/x/t', %s, now()) RETURNING txid || '-' || id"
 TODAY = dt.datetime.now(dt.UTC).date()
 
 
 class Service:
-    def __init__(self, start):
-        self.db = psycopg.connect(os.environ["NODE_DB"].replace("node1", "service1"), autocommit=True)
-        self.position = start
+    """As docs/messages.md says."""
+
+    def __init__(self, node, start, token="read"):
+        self.node, self.position, self.token = node, start, token
+
+    def ask(self, limit=1000):
+        return self.node.call("GET", f"/inbox?after={self.position}&limit={limit}", token=self.token)
 
     def read(self, limit=1000):
-        rows = self.db.execute(READ, (*self.position, limit)).fetchall()
-        if rows:
-            self.position = rows[-1][:2]
-        return [bytes(r[3]) for r in rows]
+        got = self.ask(limit)
+        self.position = got["next"]
+        return [base64.b64decode(x["payload_b64"]) for x in got["messages"]]
 
     def missed(self):
-        return self.db.execute(MISSED, self.position).fetchone()[0]
+        return self.ask()["missed"]
 
 
 @pytest.fixture
 def service(nodes, db):
-    s = Service(db.execute(STORE, ("start", b"")).fetchone())
-    yield s
-    s.db.close()
+    return Service(nodes[1], db.execute(STORE, ("start", b"")).fetchone()[0])
 
 
 def days(db):
@@ -53,7 +52,7 @@ def old_day(db, ago, *payloads):
     db.execute(f"CREATE TABLE {part(day)} PARTITION OF message FOR VALUES FROM ('{day} 00:00Z') TO ('{day + dt.timedelta(days=1)} 00:00Z')")
     for p in payloads:
         last = db.execute("INSERT INTO message (client_id, topic, payload, received_at, stored_at) VALUES ('old', 'd2c/old/t', %s, now(), %s) "
-                          "RETURNING txid::text, id", (p, f"{day} 12:00Z")).fetchone()
+                          "RETURNING txid || '-' || id", (p, f"{day} 12:00Z")).fetchone()[0]
     return part(day), last if payloads else None
 
 
@@ -72,9 +71,9 @@ def test_a_service_sees_each_message_soon_and_once(nodes, service, name):
 def test_nothing_appears_behind_a_reader(service, db):
     """The first of two is committed last. Whoever read by ID would pass over it."""
     with psycopg.connect(DB) as slow:
-        first = slow.execute(STORE, ("x", b"first")).fetchone()
-        second = db.execute(STORE, ("x", b"second")).fetchone()
-        assert first[1] < second[1]
+        first = slow.execute(STORE, ("x", b"first")).fetchone()[0]
+        second = db.execute(STORE, ("x", b"second")).fetchone()[0]
+        assert int(first.split("-")[1]) < int(second.split("-")[1])
         assert service.read() == []                                 # it waits, rather than miss one
         slow.commit()
     assert service.read() == [b"first", b"second"]
@@ -84,22 +83,85 @@ def test_a_service_goes_on_where_it_was(service, db):
     for i in range(10):
         db.execute(STORE, ("x", b"%d" % i))
     got = service.read(4)
-    again = Service(service.position)                               # restarted
+    again = Service(service.node, service.position)                 # restarted
     while more := again.read(4):
         got += more
     assert got == [b"%d" % i for i in range(10)]
 
 
-def test_reading_doesnt_get_slower(service, db):
-    """It starts in the index where it was, however many messages there are."""
+def test_an_answer_says_whether_there_is_more(service, db):
+    for i in range(5):
+        db.execute(STORE, ("x", b"%d" % i))
+    db.execute(STORE, ("x", b"x" * 5_000_000))                      # larger than an answer may be, and still there
+    db.execute(STORE, ("x", b"last"))
+    more = []
+    while True:
+        got = service.ask(4)
+        more.append((len(got["messages"]), got["more"]))
+        service.position = got["next"]
+        if not got["more"]:
+            break
+    assert more == [(4, True), (1, True), (1, True), (1, False)]
+    assert service.ask() == {"messages": [], "next": service.position, "more": False, "missed": False}
+
+
+def test_from_the_beginning_or_the_end(nodes, service, db):
+    first = nodes[0].call("GET", "/inbox?limit=1", token="read")
+    assert len(first["messages"]) == 1 and first["more"] and not first["missed"]
+    last = db.execute(STORE, ("x", b"x")).fetchone()[0]
+    end = nodes[0].call("GET", "/inbox?after=end", token="read")
+    assert end == {"messages": [], "next": last, "more": False, "missed": False}
+
+
+@pytest.mark.parametrize("after", ["x", "1", "1-", "-1", "1-x", "1-2-3", "-1-1", "99999999999999999999-1"])
+def test_a_wrong_place(nodes, after):
+    with pytest.raises(urllib.error.HTTPError) as e:
+        nodes[0].call("GET", f"/inbox?after={after}", token="read")
+    assert e.value.code == 400
+
+
+def test_a_place_from_another_database(nodes):
+    """After a restore the numbers may begin again. A service would wait for years, and not know why."""
+    with pytest.raises(urllib.error.HTTPError) as e:
+        nodes[0].call("GET", "/inbox?after=999999999999-1", token="read")
+    assert e.value.code == 409
+
+
+def test_one_that_reads_little_gets_past_the_rest(service, db):
+    """What it may not see doesn't stop it, nor make it look at the same messages again and again."""
+    monitoring = Service(service.node, service.position, "observe")
+    db.execute("INSERT INTO message (client_id, topic, payload, received_at) SELECT 'x', 'd2c/x/t', '', now() FROM generate_series(1, 25000)")
+    db.execute(STORE.replace("d2c/x/t", "d2c/x/health"), ("x", b"well"))
+    got = [monitoring.ask()]
+    while got[-1]["more"]:
+        monitoring.position = got[-1]["next"]
+        got.append(monitoring.ask())
+    assert [len(x["messages"]) for x in got] == [0, 0, 1] and got[-1]["messages"][0]["topic"] == "d2c/x/health"
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["at the end", "far behind"])
+def test_reading_doesnt_get_slower(service, db, behind):
+    """It starts in the index where it was, and stops when it has enough, however many messages there are. Those of one transaction make
+    the database believe that hardly anything follows. Then it is tempted to read all of it and sort it, for each call."""
     db.execute("INSERT INTO message (client_id, topic, payload, received_at) SELECT 'many', 'd2c/many/t', 'x', now() FROM generate_series(1, 200000)")
     db.execute("ANALYZE message")
-    last = Service(db.execute(STORE, ("x", b"")).fetchone())
-    db.execute(STORE, ("x", b"new"))
-    # Of its view, but as the owner: the plan is the same, and EXPLAIN needs no more rights.
-    plan = db.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + READ, (*last.position, 1000)).fetchone()[0][0]["Plan"]
-    assert plan["Actual Rows"] == 1 and "Seq Scan on message_" + f"{TODAY:%Y%m%d}" not in json.dumps(plan)
-    assert plan["Shared Hit Blocks"] + plan["Shared Read Blocks"] < 100, plan
+    if behind:
+        service.read(10)                                            # its place is within that transaction
+    else:
+        service.position = db.execute(STORE, ("x", b"")).fetchone()[0]
+        db.execute(STORE, ("x", b"new"))
+    reads = 10 if behind else 1
+    assert len(service.ask(10)["messages"]) == reads
+
+    def blocks():
+        return db.execute("SELECT sum(heap_blks_hit + heap_blks_read) FROM pg_statio_user_tables WHERE relname LIKE 'message%'").fetchone()[0]
+    db.execute("SELECT pg_stat_force_next_flush()")                 # or it counts the many only after `before`
+    time.sleep(1.5)
+    before = blocks()
+    for _ in range(10):                                             # more than five: from then on it keeps a plan
+        assert len(service.ask(10)["messages"]) == reads
+    time.sleep(1.5)
+    assert blocks() - before < 1000                                 # all of them would be 200,000 for each call
 
 
 def test_a_part_for_each_day_ahead(nodes, db):
@@ -113,14 +175,15 @@ def test_a_part_for_each_day_ahead(nodes, db):
 def test_old_days_go_and_a_late_service_learns_it(nodes, db):
     kept, last_kept = old_day(db, 7, b"kept 1", b"kept 2")
     old, last_old = old_day(db, 8, b"old 1", b"old 2")
-    before, at_the_end, after = Service(("0", 0)), Service(last_old), Service(last_kept)
-    between = Service((last_old[0], last_old[1] - 1))
+    before, at_the_end, after = Service(nodes[0], "0-1"), Service(nodes[0], last_old), Service(nodes[0], last_kept)
+    txid, ident = last_old.split("-")
+    between = Service(nodes[0], f"{txid}-{int(ident) - 1}")
     with psycopg.connect(os.environ["NODE_DB"], autocommit=True) as node:                   # with a node's few rights
         assert node.execute("SELECT message_days()").fetchone() == (0,)
     assert old not in days(db) and kept in days(db)
     assert between.missed() and before.missed()
     assert not at_the_end.missed()                                  # it had read all of the old day
-    after.position = db.execute(STORE, ("x", b"")).fetchone()
+    after.position = db.execute(STORE, ("x", b"")).fetchone()[0]
     assert not after.missed()
     db.execute(f"DROP TABLE {kept}")
 
