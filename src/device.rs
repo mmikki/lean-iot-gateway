@@ -11,14 +11,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use uuid::Uuid;
 
 const MAX_PACKET: usize = 128 * 1024;
 const MAX_KEEPALIVE: u16 = 1200;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_UNSENT: usize = 256 * 1024; // bytes waiting for a slow device; more is dropped
+// Bytes waiting for a device that doesn't read, by accident or as an attack. docs/slow-devices.md says why these.
+const MAX_UNSENT: usize = 256 * 1024; // for one; more is dropped
+const OWN: usize = 8 * 1024; // it always has these. The rest comes from what all share
+pub const SHARED: usize = 64 << 20;
 const LAST_WORDS: Duration = Duration::from_secs(5); // to write them to a device that doesn't read
 
 /// What CONNECT said.
@@ -34,9 +37,28 @@ struct Identity {
 #[derive(Default)]
 struct State {
     unsent: Vec<u8>,
-    writing: usize, // bytes the writer has taken and not yet written
-    ready: bool,    // the directory has it: messages reach it
+    writing: usize,                     // bytes the writer has taken and not yet written
+    answers: [usize; 2],                // how much of these two is our answers to what it sent
+    room: Option<OwnedSemaphorePermit>, // for what is more than its own
+    ready: bool,                        // the directory has it: messages reach it
     closed: bool,
+}
+
+impl State {
+    /// Takes from what all share what so many bytes need, or gives back what they don't.
+    fn fit(&mut self, bytes: usize, shared: &Arc<Semaphore>) -> bool {
+        let (needs, has) = (bytes.saturating_sub(OWN), self.room.as_ref().map_or(0, |r| r.num_permits()));
+        if needs <= has {
+            drop(self.room.as_mut().and_then(|r| r.split(has - needs)));
+            return true;
+        }
+        let Ok(more) = shared.clone().try_acquire_many_owned((needs - has) as u32) else { return false };
+        match &mut self.room {
+            Some(room) => room.merge(more),
+            None => self.room = Some(more),
+        }
+        true
+    }
 }
 
 pub struct Device {
@@ -48,9 +70,11 @@ pub struct Device {
     pub meter: OnceLock<Arc<Mutex<Meter>>>, // from CONNECT on, the same for its next connection
     limits: Mutex<Option<Arc<Limits>>>,
     state: Mutex<State>,
-    wake: Notify,    // something to write, or closed
-    closing: Notify, // for a writer that is stuck
-    decided: Notify, // the directory has it, or it is closed
+    shared: Arc<Semaphore>, // bytes free for all devices
+    wake: Notify,           // something to write, or closed
+    taken: Notify,          // it took what was written
+    closing: Notify,        // for a writer that is stuck
+    decided: Notify,        // the directory has it, or it is closed
 }
 
 /// Why reading ended.
@@ -82,6 +106,7 @@ pub async fn serve(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
     }
     node.door.leave(&newcomer);
     node.gone(&device);
+    device.forget();
 }
 
 async fn shake_hands(node: Arc<Node>, device: Arc<Device>, socket: TcpStream) {
@@ -168,7 +193,7 @@ async fn next(from: &mut (impl AsyncRead + Unpin), buffer: &mut BytesMut, end: I
 }
 
 impl Device {
-    pub fn new(newcomer: Arc<Newcomer>) -> Device {
+    pub fn new(newcomer: Arc<Newcomer>, shared: Arc<Semaphore>) -> Device {
         Device {
             epoch: Uuid::new_v4(),
             newcomer,
@@ -178,7 +203,9 @@ impl Device {
             meter: OnceLock::new(),
             limits: Mutex::default(),
             state: Mutex::default(),
+            shared,
             wake: Notify::new(),
+            taken: Notify::new(),
             closing: Notify::new(),
             decided: Notify::new(),
         }
@@ -270,7 +297,26 @@ impl Device {
                 return Err(End::Over); // what comes after we closed it doesn't count
             }
             self.packet(node, i, first, body).await?;
+            // Whoever asks and doesn't take our answers has to wait too, or they would fill the memory.
+            if timeout(silence, self.answers_taken()).await.is_err() {
+                node.count("answers_not_taken", 1);
+                return Err(End::Because(0x8D));
+            }
         }
+    }
+
+    async fn answers_taken(&self) {
+        while {
+            let s = self.state.lock().unwrap();
+            !s.closed && s.answers[0] + s.answers[1] > OWN
+        } {
+            self.taken.notified().await;
+        }
+    }
+
+    /// It is gone. A message of it that waits for the database keeps this, but not what it didn't read.
+    fn forget(&self) {
+        *self.state.lock().unwrap() = State { closed: true, ..State::default() };
     }
 
     async fn packet(self: &Arc<Self>, node: &Node, i: &Identity, first: u8, body: Bytes) -> Result<(), End> {
@@ -388,7 +434,8 @@ impl Device {
         if i.max_packet > 0 && data.len() > i.max_packet {
             return "too_large";
         }
-        if s.unsent.len() + s.writing + data.len() > MAX_UNSENT {
+        let bytes = s.unsent.len() + s.writing + data.len();
+        if bytes > MAX_UNSENT || !s.fit(bytes, &self.shared) {
             return "congested";
         }
         s.unsent.extend(data);
@@ -396,10 +443,12 @@ impl Device {
         "sent"
     }
 
+    /// An answer. It is never dropped, so answers_taken() keeps them few.
     fn write(&self, data: &[u8]) {
         let mut s = self.state.lock().unwrap();
         if !s.closed {
             s.unsent.extend(data);
+            s.answers[0] += data.len();
             self.wake.notify_one();
         }
     }
@@ -426,8 +475,11 @@ impl Device {
                 let mut s = self.state.lock().unwrap();
                 let data = std::mem::take(&mut s.unsent);
                 s.writing = data.len();
+                s.answers = [0, s.answers[0]];
+                s.fit(data.len(), &self.shared); // what was written before is gone
                 (data, s.closed)
             };
+            self.taken.notify_one();
             if data.is_empty() {
                 if closed {
                     let _ = to.shutdown().await;

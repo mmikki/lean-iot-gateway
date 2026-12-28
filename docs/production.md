@@ -40,6 +40,7 @@ the secrets and the other services too, and wait there for a token.
 | Connections that never show a token | `http_no_token` in `/stats` | Somebody tries the port, or tries to fill it |
 | A service with too many connections | `http_too_many` in `/stats` | It forgets to close them: a bug |
 | A service that sends or asks for too much at once | `http_waited` in `/stats`. `http_waited_in_vain`: calls that failed for it | [Large batches one after another](request-memory.md), or a bug |
+| Much that waits for devices | `down_waiting_bytes` and `down_congested` in `/stats` | [Many devices don't read](slow-devices.md): a network that is away. Or a service that sends without waiting for replies |
 | Many releases or holds, or at an odd hour | The table `decision` | A stolen token at work |
 | A node that tries to reach the internet | The network's log | It has probably been broken into |
 | Strange behaviour of a machine or an account | A service made for it, such as [GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/what-is-guardduty.html) | |
@@ -56,7 +57,7 @@ the secrets and the other services too, and wait there for a token.
 | **SYN flood:** connections begun and never finished | Fills the tables of half-open connections | Nothing: that is before it | The provider's edge. In AWS, [Global Accelerator](https://docs.aws.amazon.com/waf/latest/developerguide/ddos-event-mitigation-features.html), not the load balancer |
 | **Connections that then say nothing** | Use up open files and memory | Ends each after 10 s, and allows [10,000 at once](device-port.md). The address with the most loses its oldest | The gateway |
 | **TLS handshakes, one after another** | Each costs the attacker little, and the gateway [a third of a millisecond or more](https-port.md#what-it-doesnt-do) of processor time | `HANDSHAKES` limits them for each second, and [each address gets its turn](device-port.md). From a few addresses, devices hardly notice. **From thousands, the connected ones go on, but new ones hardly get in** | The gateway against few. See below for many |
-| **Real devices, stolen or broken into** | Send without end | [Slows them, then holds them](limits.md) | The gateway, and whoever watches the alarms |
+| **Real devices, stolen or broken into** | Send without end, or take no answers | [Slows them, then holds them](limits.md). One that takes no answers [isn't read any further](slow-devices.md): `answers_not_taken` in `/stats` | The gateway, and whoever watches the alarms |
 
 ### The TLS handshake is the hard one
 
