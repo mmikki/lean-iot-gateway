@@ -11,7 +11,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
     cp "$(cargo test --release --locked --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p')" /unit-tests
 
 # The gateway and the tests from outside.
-FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS tests
+FROM docker.io/library/python:3.15.3-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS tests
 COPY tests/requirements.txt /tmp/
 RUN pip install --no-cache-dir --root-user-action=ignore -r /tmp/requirements.txt
 # For tests/test_protocol.py: version 0.19.1, by its commit.
