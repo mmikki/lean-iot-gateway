@@ -113,7 +113,7 @@ async fn run() -> store::Result<()> {
             accepted = mqtt.accept() => match accepted {
                 Ok((socket, from)) => {
                     let _ = socket.set_nodelay(true); // small packets go at once
-                    let device = Arc::new(device::Device::new(node.door.enter(from.ip())));
+                    let device = Arc::new(device::Device::new(node.door.enter(from.ip()), node.down.clone()));
                     node.connected(&device);
                     tokio::spawn(device::serve(node.clone(), device, socket));
                 }

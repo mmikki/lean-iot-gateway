@@ -3,7 +3,7 @@
 
 use crate::access::Access;
 use crate::codec::Publish;
-use crate::device::Device;
+use crate::device::{Device, SHARED};
 use crate::door::Door;
 use crate::https::Connections;
 use crate::limits::{self, Alarm, Limits, Meter, Sent};
@@ -107,6 +107,7 @@ pub struct Node {
     state: Mutex<State>,
     buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
     buffer_size: usize,
+    pub down: Arc<Semaphore>, // bytes free for messages that wait for devices
     wake_store: Notify,
     wake_questions: Notify,
     wake_directory: Notify,
@@ -142,6 +143,7 @@ impl Node {
             state,
             buffer,
             buffer_size,
+            down: Arc::new(Semaphore::new(SHARED)),
             wake_store,
             wake_questions,
             wake_directory,
@@ -635,6 +637,7 @@ impl Node {
             .collect();
         self.count("down_sent", results.iter().filter(|r| *r == "sent").count());
         self.count("down_held", results.iter().filter(|r| *r == "held").count());
+        self.count("down_congested", results.iter().filter(|r| *r == "congested").count());
         Ok(results)
     }
 
@@ -673,6 +676,7 @@ impl Node {
             "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
             "http_connections": self.connections.open(),
             "waiting_bytes": self.buffer_size - self.buffer.available_permits(),
+            "down_waiting_bytes": SHARED - self.down.available_permits(),
             "rss": number(statm.split_whitespace().nth(1)) * 4096, "cpu_s": cpu as f64 / 100.0,
         });
         for (k, v) in &s.counts {
