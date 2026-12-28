@@ -114,3 +114,15 @@ def test_a_waiting_connection_can_be_replaced(small, stuck, db, name):
     stuck.rollback()
     new.publish(f"d2c/{name}/x", b"new", 1, 7)
     assert new.read() == (m.PUBACK, 0, b"\0\7")
+
+
+@pytest.mark.parametrize("kind", [m.PUBLISH, m.PINGREQ])
+def test_a_device_within_its_limits_never_waits(usual, name, kind):
+    """A pause after each packet, even the shortest there is, 1 ms, would make this 5 s."""
+    d = Raw(usual.mqtt, name)
+    packet = m.packet(m.PUBLISH, m.string(f"d2c/{name}/x") + b"\0x") if kind == m.PUBLISH else m.packet(m.PINGREQ, b"")
+    start = time.monotonic()
+    d.s.sendall(packet * 5000 + m.packet(m.PINGREQ, b""))
+    for _ in range(5001 if kind == m.PINGREQ else 1):
+        assert d.read(30)[0] == m.PINGRESP
+    assert time.monotonic() - start < 2.5
