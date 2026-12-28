@@ -13,13 +13,10 @@ use rustls::sign::CertifiedKey;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig, SignatureScheme,
 };
-use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio::time::{Instant, sleep_until};
+use tokio_rustls::TlsAcceptor;
 use x509_parser::oid_registry::OID_X509_SERIALNUMBER;
 
 /// The server's certificate and key, read from files again on SIGHUP.
@@ -162,56 +159,14 @@ pub fn peers(ca: &str, insecure: bool) -> Result<HttpsConnector<HttpConnector>> 
     Ok(builder.enable_http1().wrap_connector(tcp))
 }
 
-/// HTTPS for services and other nodes. They prove themselves with a token (src/access.rs).
-pub struct Https {
-    ready: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
-    address: SocketAddr,
-}
-
-impl Https {
-    pub fn new(tcp: TcpListener, certificate: Arc<Certificate>) -> Result<Https> {
-        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_cert_resolver(certificate);
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(config));
-        let address = tcp.local_addr()?;
-        let (done, ready) = mpsc::channel(16);
-        tokio::spawn(async move {
-            loop {
-                let Ok((socket, from)) = tcp.accept().await else {
-                    sleep(Duration::from_millis(50)).await;
-                    continue;
-                };
-                let (acceptor, done) = (acceptor.clone(), done.clone());
-                tokio::spawn(async move {
-                    // each by itself: a slow one holds up nobody
-                    let _ = socket.set_nodelay(true);
-                    if let Ok(Ok(stream)) = timeout(Duration::from_secs(10), acceptor.accept(socket)).await {
-                        let _ = done.send((stream, from)).await;
-                    }
-                });
-            }
-        });
-        Ok(Https { ready, address })
-    }
-}
-
-impl axum::serve::Listener for Https {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        match self.ready.recv().await {
-            Some(x) => x,
-            None => std::future::pending().await, // never: the task above has no end
-        }
-    }
-
-    fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        Ok(self.address)
-    }
+/// For services and other nodes, which show a token instead of a certificate (src/https.rs).
+pub fn for_services(certificate: Arc<Certificate>) -> Result<TlsAcceptor> {
+    let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(certificate);
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
 /// The device's identity: the serialNumber of the certificate's subject (T3 in docs/compatibility.md).
