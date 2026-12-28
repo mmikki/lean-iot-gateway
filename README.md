@@ -34,6 +34,8 @@ device ──────────────────────>  gate
 [docs/security.md](docs/security.md) says what is protected, from whom and why, for the whole system: devices, gateway, back end and
 people. It also says what is missing. [docs/messages.md](docs/messages.md) says how services read what the devices sent, and
 [docs/running.md](docs/running.md) how to set it up: database users, certificates and tokens.
+[docs/production.md](docs/production.md) says what a real system needs around the gateway: a closed and watched network for the services, and the provider's
+protection against large attacks, with a reference architecture for AWS.
 [docs/limits.md](docs/limits.md) says what happens when a device goes crazy and sends without end.
 [docs/firmware.md](docs/firmware.md) says how a device gets new software through the gateway, piece by piece, and what the service that gives it out must do.
 [docs/health.md](docs/health.md) is about the report in which a device tells how it is, with its modem: what a cloud does with it, what it costs, and why it was decided so.

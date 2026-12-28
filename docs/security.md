@@ -204,8 +204,8 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, which has it since 0.7.0 |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
-
-| **S14** | A limit on connections to the HTTPS port | **Missing.** Whoever reaches that network can use them up without a token. A slow handshake ends after 10 seconds, a slow request doesn't |
+| **S14** | A limit on connections to the HTTPS port | **Missing.** Whoever reaches that network can use them up without a token, and then no device can connect either. A slow handshake ends after 10 seconds, a slow request doesn't. [Decided, not built](https-port.md) |
+| **S15** | A limit on unfinished connections to the devices' port | **Missing.** A stranger can use up the gateway's open files. Until then, [allow it many](https-port.md#the-devices-port) |
 
 [running.md](running.md) says how to make the tokens, the certificates and the database users.
 
@@ -215,7 +215,8 @@ Whoever deploys it must do these. Without them the system isn't safe, however go
 
 - **Keep the device CA offline,** and let each device make its own key, in a chip that doesn't give it out.
 - **Sign the firmware,** and let the device check it before it runs.
-- **Separate the networks:** only port 8883 is open to the internet, and only for the nodes.
+- **Separate the networks:** only port 8883 is open to the internet, and only for the nodes. The services' network must be [closed and watched](production.md#the-services-network): the tokens are the second line there, not the first.
+- **Protect the devices' port against large attacks.** The gateway can't: [what the provider must do](production.md#the-devices-port), with an architecture for AWS.
 - **Keep secrets in a store made for them,** not in files in a repository, images or chat.
 - **Watch:** refused devices, refused callers, two connections with one identity, a sudden number of holds or releases, and the open [alarms](limits.md#the-alarm). An alarm that reaches nobody is none.
 - **Practise:** change a token, renew a certificate, hold a hundred devices and release them, restore the database. The first time shouldn't be the real one.

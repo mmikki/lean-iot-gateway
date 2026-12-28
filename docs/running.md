@@ -1,7 +1,7 @@
 # Running the gateway
 
 What to prepare, in this order. [security.md](security.md) says why. The gateway refuses to start if something that protects it is missing,
-and says what.
+and says what. [production.md](production.md) says what a real system needs around it: a closed network, monitoring, and protection against large attacks.
 
 ## 1. The database and its users
 
