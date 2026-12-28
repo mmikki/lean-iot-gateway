@@ -5,7 +5,7 @@ system and not only in the gateway. [What is built](#what-is-built-and-what-isnt
 
 **For** whoever builds, deploys or reviews a system with this gateway. The device's side is
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client)'s, and its
-[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.6.0/docs/cloud-guide.md) is where the rules here come from.
+[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md) is where the rules here come from.
 
 ## In short
 
@@ -201,7 +201,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested, in the table `decision`. Refused calls are only in the log |
 | **S9** | Separate database users: one makes the tables, the gateway uses them, the services only read. The firmware service sees only the questions that it answers | Built and tested. The gateway refuses to start as the tables' owner |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
-| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, but no release of the client sends it yet |
+| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, which has it since 0.7.0 |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 

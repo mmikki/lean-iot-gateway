@@ -10,7 +10,7 @@ New to the code? The [README](README.md) says how it works, and [docs/compatibil
 Everything runs in containers. The only requirement is [Podman](https://podman.io/docs/installation). `scripts/check.sh` runs what
 GitHub runs, and `scripts/check.sh quick` the fastest part of it. The README lists the steps.
 
-`real-client` and `health` don't run on GitHub. They need lean-iot-cloud-demo beside this repository. If you can't run them, say so in
+`real-client`, `health` and `firmware` don't run on GitHub. They need lean-iot-cloud-demo beside this repository. If you can't run them, say so in
 the pull request.
 
 ## Pull requests

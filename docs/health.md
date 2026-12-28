@@ -6,15 +6,15 @@ What a device tells of its own condition, how often, and what that costs. It wor
 
 | | |
 |---|---|
-| [health-report.md](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/health-report.md) | What each part is for, when it is sent, what a modem's trouble looks like, and the client's API |
-| [health.schema.json](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/api/schemas/health.schema.json) | Every field, with its number |
-| [The domain `health`](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/api/schemas/recon/domains/health.schema.json) | How the cloud sets the interval |
-| [cloud-guide.md](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/cloud-guide.md), section 5 | What a cloud does with the reports |
+| [health-report.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/health-report.md) | What each part is for, when it is sent, what a modem's trouble looks like, and the client's API |
+| [health.schema.json](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/api/schemas/health.schema.json) | Every field, with its number |
+| [The domain `health`](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/api/schemas/recon/domains/health.schema.json) | How the cloud sets the interval |
+| [cloud-guide.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md), section 5 | What a cloud does with the reports |
 
 This page has what a cloud's builder needs first, the whole calculation of the cost, and why it was decided so.
 
-**Status:** decided on 27 December 2026. Built in the client since, also in its reference firmware, **but in no release yet:** the newest, 0.6.0, sends no report. The modem's part was tried with a simulated modem only.
-**The gateway passes real reports on,** also from a held device. That was tested on 28 December 2026 with the client's code of that day ([section 11](#11-what-is-next)).
+**Status:** decided on 27 December 2026. **In the client since release 0.7.0,** of 28 December, also in its reference firmware: an optional module, which an application must turn on. The modem's part was tried with a simulated modem only.
+**The gateway passes real reports on,** also from a held device. That was tested on 28 December 2026 with that release ([section 11](#11-what-is-next)).
 
 ## The decisions in short
 
@@ -92,7 +92,7 @@ Not included are its connections: $41, the same everywhere.
 
 | Keep-alive | Pings only | With JSON every hour | 10,000 devices |
 |---|---|---|---|
-| 60 s, as the client's reference applications have in 0.6.0 | 7.82 MB | 8.52 MB | $2,570 |
+| 60 s, as the client's reference applications had until 0.6.0 | 7.82 MB | 8.52 MB | $2,570 |
 | **300 s** | **1.56 MB** | **2.27 MB** | **$690** |
 | 1,200 s, the most AWS allows | 0.39 MB | 1.10 MB | $340 |
 
@@ -128,11 +128,11 @@ It decides more about cost than everything in the report. But it can't be as lon
 - **Too long costs more than it saves:** each lost connection takes as much data as about 18 pings, plus the registration.
 
 **300 s is the default** (the owner, 27 December 2026: the most realistic for most integrators, as 60 s is very aggressive). It is just below the load balancer's 350 s, and below the 10 minutes. The cloud can already change it for each
-device (domain `mqtt`, 30 to 1,200 s), so a product can start at 300 and try longer. The client's reference applications and its cloud guide have it since; release 0.6.0 still has 60 s.
+device (domain `mqtt`, 30 to 1,200 s), so a product can start at 300 and try longer. The client's reference applications and its cloud guide have it since release 0.7.0; 0.6.0 had 60 s.
 **The report shows whether it was too long:** `ended.ping_timeout` rises, while the modem's part shows nothing wrong. This is the best example of a number that pays for itself.
 
 **Look for a second keep-alive below it.** The device's network stack may have one of its own, for TCP. The client's reference board had: on an idle connection it took 80 bytes every 23 s, about 9 MB a month, more than all the pings and reports together. It is off now.
-The price: a dead idle connection is found after up to 305 s, where that one took 87 s ([the client's page](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/health-report.md), section 7).
+The price: a dead idle connection is found after up to 305 s, where that one took 87 s ([the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/health-report.md), section 7).
 
 ## 3. What is reported
 
@@ -202,7 +202,7 @@ The first three only a modem has. So they are a part of their own, `cellular`.
   **Or `modem`: the modem itself started anew.** That counts in `modem_resets` alone, not as a loss of the network, so the operator isn't blamed for it.
 - **Strong isn't good.** The example shows it: −84 dBm is a strong signal, but `sinr_db` −2 means that noise and interference are stronger than it. A dashboard that shows only dBm calls this device healthy.
 - **`resent` divided by `segments`** is the error rate as the device feels it, the same for every kind of connection. In the example it is 6%.
-- **What the pattern probably means,** such as a good signal with rising `rejects`: a table in [the client's page](https://github.com/mmikki/lean-c-iot-client/blob/f8c0fb5/docs/health-report.md), section 3. A pilot with real modems should correct it.
+- **What the pattern probably means,** such as a good signal with rising `rejects`: a table in [the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/health-report.md), section 3. A pilot with real modems should correct it.
 
 ### A mixed fleet
 
@@ -313,10 +313,9 @@ that happened were visible in the report beforehand. **Test with real modems in 
 Done in lean-c-iot-client on 27 and 28 December 2026: the contract, 300 s for the keep-alive, the missing counters, the module with its domain, the parts for the connection and the modem, and the report in both reference applications.
 **It takes 4.4 KB of flash and 1.5 KB of RAM** on a Cortex-M4, and the modem's part 3.0 and 0.3 KB more. The guess here was 1 to 2 KB and under 1 KB.
 
-**Real reports through this gateway** passed on 28 December 2026: [tests/health.py](../tests/health.py), run by `scripts/check.sh health`, with the client's reference application of commit `f8c0fb5`. Each report was read as monitoring reads it, with the view and the user of [messages.md](messages.md#only-the-health-reports), and checked with the client's schema.
+**Real reports through this gateway** passed on 28 December 2026: [tests/health.py](../tests/health.py), run by `scripts/check.sh health`, with the client's reference application of release 0.7.0. Each report was read as monitoring reads it, with the view and the user of [messages.md](messages.md#only-the-health-reports), and checked with the client's schema.
 
 - **A held device** sent its report. The cloud set its interval to 300 s through the domain `health`, and the next report came 300 s after the first.
 - **A device whose registration nobody answered** sent none in 70 s, and one soon after the answer. In it were a sensor that failed, and what a simulated modem had gone through: refused by the network, its data connection ended, and started anew.
 
-1. **Move the tests' pinned client** from [0.6.0](compatibility.md#the-first-milestones-test) to the first release with the report. Then the step `health` needs no device image of its own.
-2. **A pilot with real modems.**
+**Next: a pilot with real modems.**

@@ -18,7 +18,7 @@ is missing):
   `vulnerabilities` as jobs of those names. Each part's output goes to
   `build/check/PART.log`.
 - **The real client:** `scripts/check.sh real-client`, on this computer
-  only: it needs the device image that lean-iot-cloud-demo builds.
+  only: it builds its device from ../lean-iot-cloud-demo.
 - **The evidence pack** reads `.github/evidence.toml`: a new file needs
   an area there, a new kind of check a rule. CI doesn't run `real-client`,
   `health` and `firmware`: a change that V3 flags says whether they were
