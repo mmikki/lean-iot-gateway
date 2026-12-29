@@ -16,3 +16,6 @@ tested with.
 - Tested with the client's release 0.8.0, through a whole life on two nodes, also
   when a node or the database fails. A device of that release that is held while
   it is away no longer loses its last messages: it sends them after its release.
+- An acknowledged message is always stored. Before, some could be lost if the
+  database ended the node's connection at the moment of storing them, such as
+  when it stopped or handed over to another.

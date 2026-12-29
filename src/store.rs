@@ -90,7 +90,7 @@ macro_rules! transaction {
     };
 }
 
-/// A single statement is a transaction already: BEGIN and COMMIT would be two round trips more.
+/// A single statement is a transaction already: BEGIN and COMMIT would be two round trips more. Not for COPY: add_messages().
 macro_rules! once {
     ($self:ident, |$c:ident| $body:expr) => {
         timeout(TIMEOUT, async {
@@ -206,9 +206,11 @@ impl Store {
         })
     }
 
+    /// Once this is done, they are acknowledged. After a COPY the driver doesn't wait until it is committed, and doesn't tell if the
+    /// database ends the connection just then: but it waits for the answer to a COMMIT.
     pub async fn add_messages(&self, batch: &[&Message]) -> Result<()> {
-        once!(self, |c| {
-            let sink = c.copy_in("COPY message (client_id, topic, payload, received_at) FROM STDIN BINARY").await?;
+        transaction!(self, |t| {
+            let sink = t.copy_in("COPY message (client_id, topic, payload, received_at) FROM STDIN BINARY").await?;
             let mut rows = pin!(BinaryCopyInWriter::new(sink, &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::TIMESTAMPTZ]));
             for m in batch {
                 rows.as_mut().write(&[&m.device.client_id(), &m.publish.topic, &&m.publish.payload[..], &m.at]).await?;

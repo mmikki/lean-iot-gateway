@@ -70,6 +70,24 @@ def test_a_frozen_node_gives_its_devices_up(c, nodes, db, name):
     c.stop()
 
 
+def end_connections(db):
+    """As a database does that is stopped, or hands over to another."""
+    db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname IS NOT NULL")
+
+
+def test_acknowledged_is_stored_when_the_database_ends_connections(qos1, db, name):
+    """At the worst moment: a message is written, but not committed. It isn't hit each time, so this tries several times."""
+    d = Raw(qos1.mqtt, name)
+    for i in range(1, 17):
+        with db.transaction():
+            db.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+            d.publish(f"d2c/{name}/x", str(i).encode(), 1, i)
+            wait_for(lambda: db.execute("SELECT 1 FROM pg_locks WHERE NOT granted").fetchone(), what="node that wants to store it")
+        end_connections(db)
+        assert d.read(15) == (m.PUBACK, 0, i.to_bytes(2))
+        assert db.execute("SELECT 1 FROM message WHERE client_id = %s AND payload = %s", (name, str(i).encode())).fetchone(), f"message {i}"
+
+
 def test_the_database_away_for_a_while(nodes, db, stored, name):
     d = Raw(nodes[0].mqtt, name)
     db.execute("BEGIN")
@@ -80,7 +98,9 @@ def test_the_database_away_for_a_while(nodes, db, stored, name):
     assert d.read()[0] == m.PINGRESP                             # storing is stuck, the devices aren't
     assert nodes[0].publish((name, "t", "x")) == ["sent"]
     db.execute("COMMIT")
-    db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname IS NOT NULL")
-    assert [p for _, p in stored(name, 1000)] == [str(i).encode() for i in range(1000)]
+    end_connections(db)
+    # Each at least once: what was committed when the node lost its connection, it stores again.
+    wait_for(lambda: len({p for _, p in stored(name, 1000)}) == 1000, what="all of them")
+    assert list(dict.fromkeys(p for _, p in stored(name, 1000))) == [str(i).encode() for i in range(1000)]
     time.sleep(1)
     Raw(nodes[1].mqtt, name + "2")                               # the pools recover
