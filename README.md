@@ -4,7 +4,7 @@ A small MQTT server for devices that use
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client). Devices talk to the cloud and the cloud
 talks to devices, over mutual TLS. Devices never talk to each other, so it needs no message broker.
 
-> **Status: early, and not for production.** The first milestone is reached: the real client 0.7.0 works with it through a whole
+> **Status: early, and not for production.** The first milestone is reached: the real client 0.8.0 works with it through a whole
 > life on two nodes, also when a node or the database fails. [docs/compatibility.md](docs/compatibility.md) says what was never tried,
 > and [docs/security.md](docs/security.md#what-is-built-and-what-isnt) what is missing. For real devices, use Mosquitto or EMQX.
 

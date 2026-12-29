@@ -5,7 +5,7 @@ system and not only in the gateway. [What is built](#what-is-built-and-what-isnt
 
 **For** whoever builds, deploys or reviews a system with this gateway. The device's side is
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client)'s, and its
-[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md) is where the rules here come from.
+[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/cloud-guide.md) is where the rules here come from.
 
 ## In short
 
@@ -201,7 +201,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S8** | Each release, hold, shutting out and letting in is recorded, with the caller's name | Built and tested. The right `audit` [reads it](running.md#who-decided-what). Refused calls are only in the log |
 | **S9** | Separate database users: one makes the tables, the nodes use them, and nobody else connects | Built and tested. The gateway refuses to start as the tables' owner, and warns if somebody else can connect |
 | **S10** | The database's certificate is checked | Built and tested: another CA, another name, or an expired certificate is refused, also later while the gateway runs. So is a database on another computer without encryption |
-| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, which has it since 0.7.0 |
+| **S11** | Limits for each device. One that sends far too much is held at once, with an alarm ([how](limits.md)) | Built and tested, also with the real client. The gateway passes the device's own report on, tested with the real client, which has it since 0.7.0. Since 0.8.0 the device limits itself too |
 | **S12** | Old messages are deleted | Built and tested. After 7 days, or as the tables' owner decides. A node can't delete more than that |
 | **S13** | The gateway itself checks each device's certificate, so nothing before it needs trust | Built and tested. A load balancer passes the TLS through. One that ends it can't be used |
 | **S14** | A limit on connections to the HTTPS port | Built and tested ([how](https-port.md)). Without a token a connection has 10 seconds, and the oldest goes when there are too many. Each service has 100. A flood of TLS handshakes is [the network's to stop](production.md#the-services-network) |

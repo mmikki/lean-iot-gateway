@@ -9,7 +9,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
-client=67135fb56f0745d9168b3c423f22b77f430cc504c32d8550cb9bc23499108377   # lean-c-iot-client 0.7.0. docs/compatibility.md is for this one
+client=723206b6787dcb19f7065d9845b14953022fd99ce0c5c77b5d2f621317e33931   # lean-c-iot-client 0.8.0. docs/compatibility.md is for this one
 device=$image-device:${client:0:7}
 postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36

@@ -159,6 +159,24 @@ fn a_crazy_device_is_held_in_a_minute() {
     }
 }
 
+/// The client's own limit, by default: 10 messages and 32 KB a second, and a minute's worth at once (its release 0.8.0). A loop in its
+/// application is an alarm first, and a person has hours before it is held: docs/limits.md.
+#[test]
+fn a_loop_that_the_client_limits_itself() {
+    for (size, day, held) in [(50, 18_000..22_000, 70_000..86_400), (3_276, 600..2_000, 5_000..7_200)] {
+        let mut d = Sender::new();
+        let took = d.send(600, 0.0, size, Sent::Other);
+        assert!(took < 30.0 && d.alarms.is_empty(), "{size}: {took} {:?}", d.alarms);
+        while !d.causes().contains(&Cause::DayFlood) {
+            d.send(1, 0.1, size, Sent::Other);
+        }
+        let first = |cause| d.alarms.iter().find(|a| a.0 == cause).unwrap().1;
+        assert!((590..700).contains(&first(Cause::Rate)), "{size}: {:?}", d.alarms);
+        assert!(day.contains(&first(Cause::Day)) && held.contains(&first(Cause::DayFlood)), "{size}: {:?}", d.alarms);
+        assert!(!d.causes().contains(&Cause::Flood), "{size}");
+    }
+}
+
 /// It asks for the next piece as soon as it has one, and on a fast link that is as fast as the gateway lets it. It is slowed down all the
 /// same. Whoever asks without end is found by the limits of a day.
 #[test]

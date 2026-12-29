@@ -96,6 +96,20 @@ def results():
     return [e["result"] for e in events("app.published") if e["result"] != 0]
 
 
+def back_again(look, what, seconds=90):
+    """Answers its newest registration, as a real back end does, until `look`. Since client 0.8.0 its unacknowledged messages wait for that."""
+    end, answered = time.monotonic() + seconds, req
+    while not look():
+        if time.monotonic() > end:
+            check(False, what)
+        newest = next(json.loads(base64.b64decode(x["payload_b64"]))["req"] for x in get(f"/messages/{SERIAL}?limit=100")
+                      if x["topic"] == f"d2c/{SERIAL}/register")
+        if newest != answered and publish("register/ack", {"v": 1, "req": newest, "result": "stored"}) == "sent":
+            answered = newest
+        time.sleep(0.1)
+    check(True, what)
+
+
 def replies(c):
     """The commands whose replies are stored, each as often as it is."""
     rows = c.execute("SELECT payload FROM message WHERE topic = %s ORDER BY id", (f"d2c/{SERIAL}/reply",))
@@ -199,10 +213,8 @@ def full():
     back = time.monotonic()
     sender.join(60)                                     # a TLS connection in Python isn't for two threads at once
     check([other.read(60) for _ in range(100)] == [(m.PUBACK, 0, i.to_bytes(2)) for i in range(1, 101)], "the other device's 100 messages are stored")
-    wait_for(lambda: results() == [1, 1, 1], "its three replies are acknowledged, none refused or given up", 90)
+    back_again(lambda: results() == [1, 1, 1], "registered again, its three replies are acknowledged, none refused or given up")
     print(f"{time.monotonic() - back:.1f} s after the database came back")
-    again = new_registration()
-    publish("register/ack", {"v": 1, "req": again, "result": "stored"})
     check(ping() == "sent", "registered again")
     wait_for(lambda: results() == [1] * 4, "and it answers a command")
     with psycopg.connect(os.environ["DB"]) as c:

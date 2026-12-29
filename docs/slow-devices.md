@@ -7,7 +7,7 @@
 - **A device that doesn't read makes the gateway keep what it should get.** That is usual: a device in a tunnel doesn't read either.
 - **It was also a way to attack.** Whoever had the certificate of one device could fill a node's memory with answers to that device, even while it was held. And a service, broken or broken into, could fill 400 KB for each device that didn't read: 4 GB for 10,000.
 - **Now** each device always has 8 KB of its own, and all together share 64 MB for more. Whoever doesn't take its answers isn't read any further.
-- **Nothing changes for a usual device or service.** The client takes messages of [1 KB](https://github.com/mmikki/lean-c-iot-client/blob/v0.7.0/docs/cloud-guide.md), unless its application is built for more.
+- **Nothing changes for a usual device or service.** The client takes messages of [1 KB](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/cloud-guide.md), unless its application is built for more.
 
 ## Who could use it, and what they need
 
