@@ -85,7 +85,10 @@ sequenceDiagram
 [{"client": "SN-1", "question_b64": "eyJ2ZXJzaW9uIjouLi59", "at": "2026-12-28T12:00:00.123456Z"}]
 ```
 
-If it crashes before it answers, the device asks again. It answers with `POST /publish`.
+`at` is when the gateway got it, by that node's clock. If the service crashes before it answers, the device asks again. It answers with `POST /publish`.
+
+**An older question never replaces a newer one,** also when the device has moved to another node and the first still has one to write. The two are compared by their nodes'
+clocks. If those differ by more than the time between the two questions, the wrong one can win. Then the device gets a piece that it doesn't want, and asks again.
 
 **A right of its own,** `firmware`, for both calls and nothing else. The service then sees no telemetry and no registrations. Until 28 December 2026 it took them from the database with a user of its own:
 [why that has changed](service-access.md).
