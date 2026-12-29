@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::{sleep, timeout};
 use tokio_postgres::binary_copy::BinaryCopyInWriter;
 use tokio_postgres::config::{Host, SslMode};
@@ -219,12 +219,16 @@ impl Store {
         })
     }
 
-    /// A device's newer question replaces the one before. In one order for all nodes, or two could wait for each other.
-    pub async fn ask(&self, questions: &BTreeMap<String, Bytes>) -> Result<u64> {
-        let (ids, questions): (Vec<&str>, Vec<&[u8]>) = questions.iter().map(|(id, q)| (id.as_str(), &q[..])).unzip();
-        let sql = "INSERT INTO firmware_question (client_id, question) SELECT * FROM unnest($1::text[], $2::bytea[])
-            ON CONFLICT (client_id) DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at";
-        self.execute(sql, &[&ids, &questions]).await
+    /// A device's newer question replaces the one before, and never the other way round: the node that the device has left may still
+    /// have one to write. In one order for all nodes, or two could wait for each other.
+    pub async fn ask(&self, questions: &BTreeMap<String, (Bytes, SystemTime)>) -> Result<u64> {
+        let ids: Vec<&str> = questions.keys().map(String::as_str).collect();
+        let (questions, at): (Vec<&[u8]>, Vec<SystemTime>) = questions.values().map(|(q, at)| (&q[..], *at)).unzip();
+        let sql = "INSERT INTO firmware_question AS old (client_id, question, asked_at)
+            SELECT * FROM unnest($1::text[], $2::bytea[], $3::timestamptz[])
+            ON CONFLICT (client_id) DO UPDATE SET question = excluded.question, asked_at = excluded.asked_at
+            WHERE old.asked_at <= excluded.asked_at";
+        self.execute(sql, &[&ids, &questions, &at]).await
     }
 
     /// The newest: so many, or so many bytes of them, but at least one.

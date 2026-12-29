@@ -85,6 +85,23 @@ def test_only_the_newest_question_counts(nodes, qos1, service, name):
     assert len(service.take()) == 2 and service.waiting() == {}
 
 
+def test_an_older_question_never_replaces_a_newer_one(nodes, qos1, service, stuck, db, name):
+    """The device's node before still has one to write when the device has asked again on another."""
+    def writing(n):
+        wait_for(lambda: db.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone() == (n,), what=f"{n} nodes that write")
+    d = Raw(qos1.mqtt, name)
+    ask(d, name, 98, 1, 1)
+    writing(1)
+    asked = qos1.get("/stats").get("fw_asked", 0)
+    ask(d, name, 99, 1, 2)                                          # not on its way yet: the one before is
+    assert [d.read()[2] for _ in range(2)] == [b"\0\1", b"\0\2"]
+    ask(Raw(nodes[0].mqtt, name), name, 100)
+    writing(2)
+    stuck.commit()
+    wait_for(lambda: qos1.get("/stats").get("fw_asked", 0) == asked + 2, what="both older ones written")
+    assert service.waiting() == {name: 100}
+
+
 def test_two_services_answer_nothing_twice(nodes, service, name):
     other = Service(nodes[1], service.db)
     service.db.execute("INSERT INTO firmware_question (client_id, question) SELECT %s || i, '{}' FROM generate_series(1, 5000) i", (name,))

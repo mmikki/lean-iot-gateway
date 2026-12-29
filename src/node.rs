@@ -73,8 +73,8 @@ struct State {
     arrivals: HashMap<String, Arc<Device>>,
     departures: HashMap<Uuid, String>,
     waiting: VecDeque<Message>,
-    storing: usize,                     // taken from `waiting`, not yet stored
-    questions: BTreeMap<String, Bytes>, // for firmware, by client ID, not yet in the database
+    storing: usize,                                   // taken from `waiting`, not yet stored
+    questions: BTreeMap<String, (Bytes, SystemTime)>, // for firmware, by client ID, and when they came. Not yet in the database
     counts: BTreeMap<&'static str, usize>,
     complaints: HashMap<&'static str, (Option<Instant>, usize)>, // when each was last written, and how many weren't since
     silent: HashMap<String, Instant>,                            // nodes that didn't answer, and until when to leave them alone
@@ -323,7 +323,7 @@ impl Node {
             self.count("fw_dropped", 1);
         } else {
             let question = Bytes::copy_from_slice(&p.payload);
-            self.state().questions.insert(device.client_id().into(), question);
+            self.state().questions.insert(device.client_id().into(), (question, SystemTime::now()));
             self.wake_questions.notify_one();
         }
         if p.qos > 0 {
