@@ -120,7 +120,7 @@ A Network Load Balancer in AWS [keeps them, but not by default for targets given
 | A device with a certificate that never sends its CONNECT counts as unfinished. When all have left, none is | The same |
 | 300 devices, each from its own address, come back at once. All get in with their first try, at the pace that was set | The same |
 | Who loses a place, whose turn it is, and what happens when all have the same | [tests.rs](../src/tests.rs) |
-| The real client, in all its scenarios | `scripts/check.sh real-client health firmware`, on a developer's computer only |
+| The real client, in all its scenarios | `scripts/check.sh real-client health firmware`, on a developer's computer, and on GitHub every week |
 
 The first two failed before the change, as the device's handshake took too long.
 

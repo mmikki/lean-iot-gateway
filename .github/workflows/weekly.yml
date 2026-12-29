@@ -1,0 +1,117 @@
+# The gateway with the real client, which no pull request runs on GitHub: with the release that it is pinned to, and with the
+# client's latest code. So a change there that this gateway doesn't work with is known within a week, and not first when the pin
+# moves. If only the latest code fails, the cause is in the client's changes. If both do, it is in the gateway, in
+# lean-iot-cloud-demo's device files, or in GitHub's machines.
+#
+# Every Monday on main, and on demand. A pull request that changes this file runs it too. It isn't a required check.
+# A failure opens an issue that mentions the owner, and the next good run closes it. Only the job that writes the issue can.
+name: weekly
+
+on:
+  schedule:
+    - cron: "37 3 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/weekly.yml]
+
+permissions: {}
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clients: # which commits, once, so that every job has the same
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      list: ${{ steps.clients.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: clients
+        run: |
+          pinned=$(sed -nE 's/^client=([0-9a-f]{64}) .*/\1/p' scripts/check.sh)
+          latest=$(git ls-remote https://github.com/mmikki/lean-c-iot-client refs/heads/main | cut -f 1)
+          : "${pinned:?not found in scripts/check.sh}" "${latest:?no answer from GitHub}"
+          list=$(jq -cn --arg pinned "$pinned" --arg latest "$latest" '[{name: "pinned", commit: $pinned}, {name: "latest", commit: $latest}]
+              | if $pinned == $latest then [{name: "pinned and latest", commit: $pinned}] else . end')
+          echo "$list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: clients
+    strategy:
+      fail-fast: false # one failure doesn't hide another
+      matrix:
+        client: ${{ fromJSON(needs.clients.outputs.list) }}
+        step: [real-client, health, firmware]
+    name: ${{ matrix.step }}, ${{ matrix.client.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: lean-iot-gateway
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mmikki/lean-iot-cloud-demo
+          path: lean-iot-cloud-demo
+          persist-credentials: false
+      - name: The commits
+        run: for r in lean-iot-gateway lean-iot-cloud-demo; do echo "$r $(git -C $r rev-parse HEAD)"; done; echo "lean-c-iot-client $CLIENT"
+        env:
+          CLIENT: ${{ matrix.client.commit }}
+      - run: scripts/check.sh "$STEP"
+        working-directory: lean-iot-gateway
+        env:
+          CLIENT: ${{ matrix.client.commit }}
+          STEP: ${{ matrix.step }}
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs of ${{ matrix.step }}, ${{ matrix.client.name }}
+          path: lean-iot-gateway/build/check/
+          retention-days: 14
+
+  report:
+    needs: test
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, continue or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.test.result }}
+          OWNER: ${{ github.repository_owner }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The weekly test with the real client failed"
+          issue=$(gh issue list --state open --author "app/github-actions" \
+              --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = success ]; then
+              if [ -n "$issue" ]; then
+                  gh issue close "$issue" --comment "It passed again: $RUN"
+              fi
+              exit 0
+          fi
+          body=$(printf '%s\n\n%s\n\n@%s, from %s\n' \
+              "The result: ${RESULT:-none}. The run says which jobs failed, and keeps their logs for 14 days." \
+              "If only the jobs with the *latest* client failed, look at what changed in lean-c-iot-client since the pinned release. If the *pinned* ones failed too, look at the gateway, at lean-iot-cloud-demo's device files, and at GitHub's machines." \
+              "$OWNER" "$RUN")
+          if [ -z "$issue" ]; then
+              gh issue create --title "$title" --body "$body"
+          else
+              gh issue comment "$issue" --body "$body"
+          fi

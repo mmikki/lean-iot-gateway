@@ -6,10 +6,17 @@
 # Each part's output is in build/check/PART.log. Never run two at once: they use the same names.
 # FILES="tests/test_tls.py": only these files of the step component.
 # real-client, health and firmware need lean-iot-cloud-demo beside this repository: they build their devices from its files.
+# CLIENT=main: with another lean-c-iot-client than the pinned one: a branch, a tag or a whole commit. Every week: .github/workflows/weekly.yml.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
 client=723206b6787dcb19f7065d9845b14953022fd99ce0c5c77b5d2f621317e33931   # lean-c-iot-client 0.8.0. docs/compatibility.md is for this one
+if [ "${CLIENT:-}" ]; then     # always by its commit: an image made of an older `main` isn't taken for the new one
+    [[ $CLIENT =~ ^[0-9a-f]{64}$ ]] && client=$CLIENT ||
+        client=$(git ls-remote https://github.com/mmikki/lean-c-iot-client "refs/heads/$CLIENT" "refs/tags/$CLIENT" "refs/tags/$CLIENT^{}" | cut -f 1 | tail -n 1)
+    [ "$client" ] || { echo "lean-c-iot-client has no $CLIENT"; exit 2; }
+    echo "with lean-c-iot-client $CLIENT: $client"
+fi
 device=$image-device:${client:0:7}
 postgres=docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
 trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
@@ -84,6 +91,7 @@ client-image() {  # client-image NAME: one of those that lean-iot-cloud-demo mak
     podman build -q --target "$1" --build-arg "LEAN_REF=$client" -t "$device-$1" ../lean-iot-cloud-demo/device
 }
 client-images() { # its Linux application, and its simulated modem and schemas
+    rm -rf build/client; mkdir build/client
     client-image linux && client-image source &&
         podman run --rm "$device-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
         cp tests/modem_trouble.py build/client/
@@ -120,7 +128,7 @@ finish() { local p; for p in "${running[@]}"; do wait "$p" || failed=1; done; ru
 
 [ $# -gt 0 ] || set -- lint unit component vulnerabilities
 [ "$*" != quick ] || set -- lint unit
-for s; do case $s in lint | unit | component | vulnerabilities | real-client | health | firmware) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac; done
+for s; do case $s in lint | unit | component | vulnerabilities | real-client | health | firmware) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac; done
 build
 [[ ! " $* " =~ \ (real-client|health|firmware)\  ]] || { start client-images; finish; [ $failed = 0 ] || exit 1; }
 [[ " $* " != *" firmware "* ]] || { start firmware-images; finish; [ $failed = 0 ] || exit 1; }

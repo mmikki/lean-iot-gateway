@@ -56,7 +56,8 @@ paths = ["tests/**"]
 paths = ["docs/**", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"]
 markers = ["docs"]
 
-# The steps real-client, health and firmware of scripts/check.sh don't run on GitHub: say in the explanation whether they were run.
+# The steps real-client, health and firmware of scripts/check.sh don't run on GitHub for a pull request, only every week: say in the
+# explanation whether they were run.
 [cant_test]
 "the real client" = [
     "src/tls.rs", "src/codec.rs", "src/device.rs", "src/limits.rs", "src/node.rs", "src/store.rs", "schema.sql",

@@ -118,7 +118,7 @@ One Python program did both, asking and measuring, so part of the delay is its o
 | An older database loses the roles and the view. Their users can't connect to it, and the gateway names them | The same |
 | Two services take no firmware question twice | [test_firmware.py](../tests/test_firmware.py) |
 | A service that reads all it can holds up neither storing nor a hold | [test_service_memory.py](../tests/test_service_memory.py) |
-| The real client in all its scenarios, with a back end that reads through the gateway | `scripts/check.sh real-client health firmware`, on a developer's computer only |
+| The real client in all its scenarios, with a back end that reads through the gateway | `scripts/check.sh real-client health firmware`, on a developer's computer, and on GitHub every week |
 
 **Not tried:** a database run by a cloud provider, where `create-tables` may not be allowed to close the database. Then it says so, and the gateway's warning at the start tells who can connect.
 
