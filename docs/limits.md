@@ -1,6 +1,6 @@
 # When a device goes crazy
 
-The gateway's part is built and tested. The device's own report, layer 1, is in lean-c-iot-client since release 0.7.0. This is S11 in [security.md](security.md#what-is-built-and-what-isnt).
+The gateway's part is built and tested. Layer 1 is in lean-c-iot-client: the device's own report since release 0.7.0, and its own limit since 0.8.0. This is S11 in [security.md](security.md#what-is-built-and-what-isnt).
 
 ## Why
 
@@ -13,7 +13,7 @@ No single defence is enough. The device's own report may be missing or wrong, ju
 
 | | Layer | What it does | Where |
 |---|---|---|---|
-| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself. In the client since 0.7.0, for applications that turn it on | Device |
+| **1** | **The device watches itself** | Reports how it performs, against what it expects of itself: in the client since 0.7.0, for applications that turn it on. Limits what its application publishes: since 0.8.0, on by default | Device |
 | **2** | **Slow down** | However fast a device sends, the gateway takes only so much. Protects the others from the first second | Gateway |
 | **3** | **Alarm** | The device is clearly out of bounds. It goes on working, and somebody looks at it | Gateway |
 | **4** | **Hold, and alarm** | The device is far beyond anything expected. The gateway holds it at once, by itself | Gateway |
@@ -30,7 +30,22 @@ The device sends a small report to `d2c/{serial}/health` every hour, and at once
 - **The gateway accepts it from every device, also from a held one:** operations would be blind just when they need it. It stores it like any message and doesn't read it. Monitoring does
   ([how](messages.md#only-the-health-reports)), and must not believe it blindly: the device may be broken or hostile.
 - **It is no way around a hold.** A held device can send 5 MB of it in a day, counted apart from what else it may send. So a flood of registrations can't silence it.
-- The client could also limit itself, so that a loop in the application gets an error instead of a connection full of messages. Today only its forwarder does that.
+- **The client also limits itself,** since release 0.8.0: 10 messages and 32 KB a second by default, and at most a minute's worth of them at once. A loop in the application gets
+  an error instead of a connection full of messages, and the report names the problem `publish_limit`.
+
+**How the client's limit fits the gateway's:**
+
+| A device of release 0.8.0, with the defaults on both sides | The gateway |
+|---|---|
+| Its application is in a loop: 10 small messages a second go on | Raises the alarm `rate` after 10 minutes, and `day` after about 5 hours. It never slows the device down. The hold at 200 MB in a day would take most of a day |
+| It sends its whole reserve at once: 600 messages, 2 MB | Slows it down for less than half a minute. The hold comes after 60 seconds of that |
+| Its loop sends large messages: 32 KB a second go on | The same alarms, and the hold at 200 MB after less than two hours |
+
+- **So a person has hours to react,** where a device without the limit is held after a minute. It stays released meanwhile, but its application's other messages
+  share the limit with the loop's.
+- **It replaces nothing here.** Older devices don't have it, a restart brings a new reserve, and changed software can go round it.
+- **A device with a higher limit needs a kind with higher limits** ([below](#expected-of-whom)), or a healthy one is held. The client's forwarder has no default: whoever builds
+  the device chooses both rates. Choose them together with its kind.
 
 ### 2 to 4. What the gateway does
 
@@ -112,10 +127,6 @@ It can't know how large the disk is: watch that as well.
 - **Each node counts by itself,** in memory. A device that changes nodes begins again, so a day's limits can be exceeded. The hold itself is in the database and counts everywhere.
 - **The last seconds before a hold** may still be stored, and on another node about 2 seconds more.
 - **It looks at how much, not at what.** Wrong values at a normal rate are for the services that read them.
-
-## What is next
-
-**The device's part:** a limit of the client's own.
 
 ## Decided
 

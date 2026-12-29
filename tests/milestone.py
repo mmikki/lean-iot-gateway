@@ -75,7 +75,34 @@ waits = [e["delay_ms"] for e in log.events("conn.failed", before)]
 check(all(w <= 60_000 for w in waits) and not [e for e in log.events("conn.failed", before) if e["refusals"]],
       f"it lost its connection {len(waits)} times, waited at most {max(waits, default=0) / 1000:.1f} s, and was never refused")
 
-print("5. Held again, then shut out", flush=True)
+print("5. Held while it is away, with messages that aren't acknowledged", flush=True)
+its, other = (a, b) if a.devices() else (b, a)
+cloud.node, dropped = other, other.ask("GET", "/stats").get("up_held", 0)
+with psycopg.connect(os.environ["DB"]) as c:
+    c.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
+    unsure = log.now()
+    check(cloud.ping() == "sent" and wait_for(lambda: log.events("app.command", unsure), "command"), "the table takes nothing, and it replies")
+    time.sleep(2)
+    check(not [e for e in log.events("app.published", unsure) if e["result"] == 1], "its reply and its telemetry aren't acknowledged")
+    cloud.result = "hold"
+    cloud.decide("DELETE", "released")
+    its.p.kill()
+    its.p.wait()
+wait_for(lambda: cloud.read() or log.events("app.registration_held", unsure), "it registers on the other node, and is held", 60)
+time.sleep(3)
+told = sum(e["result"] == 1 for e in log.events("app.published", unsure))
+dropped = other.ask("GET", "/stats").get("up_held", 0) - dropped
+check(told == dropped == 0, f"it keeps them for itself: {told} acknowledged, {dropped} dropped")
+cloud.decide("PUT", "released")
+check(cloud.answer("stored") == "sent", "released")
+wait_for(lambda: cloud.ids in cloud.replied(), "the reply from before, now")
+cloud.new("telemetry")
+its.start()
+wait_for(lambda: its.devices() is not None, "the killed node again")
+time.sleep(3)
+log.nothing_lost(cloud, since)
+
+print("6. Held again, then shut out", flush=True)
 cloud.decide("DELETE", "released")
 check(cloud.answer("hold") == "sent", "held while connected")
 time.sleep(3)
@@ -90,7 +117,7 @@ check(a.devices() + b.devices() == 0, "shut out: its connection is ended")
 refused = wait_for(lambda: [e for e in log.events("conn.failed", before) if e["refusals"]], "refusal", 70)[0]
 check(refused["reason_code"] == 0x87 and refused["delay_ms"] >= 300_000, f"refused, it waits {refused['delay_ms'] / 60_000:.0f} minutes")
 
-print("6. Let in again", flush=True)
+print("7. Let in again", flush=True)
 cloud.decide("DELETE", "blocked")
 for p in processes("iotc-ref"):         # as somebody who turns it off and on, instead of waiting those minutes
     os.kill(p, signal.SIGKILL)

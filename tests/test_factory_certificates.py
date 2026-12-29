@@ -20,7 +20,7 @@ GOOD = {        # which certificates the device sends, its own first
     "with one that has nothing to do with it": ("below", "strangers-ca", "ca"),
     "only the CA between is trusted": ("trusted-below",),
 }
-# The alerts that the client takes for a refusal, and then waits for minutes (iotc_transport_alert_refuses in 0.7.0).
+# The alerts that the client takes for a refusal, and then waits for minutes (iotc_transport_alert_refuses in 0.8.0).
 REFUSED = "ALERT_(HANDSHAKE_FAILURE|BAD_CERTIFICATE|UNSUPPORTED_CERT|CERTIFICATE_(REVOKED|EXPIRED|UNKNOWN)|UNKNOWN_CA|ACCESS_DENIED)"
 BAD = {
     "the CA between is missing": (("below",), "UNKNOWN_CA"),

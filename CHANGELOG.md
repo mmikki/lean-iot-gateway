@@ -13,5 +13,6 @@ tested with.
 
 ## [Unreleased]
 
-- Tested with the client's release 0.7.0, through a whole life on two nodes, also
-  when a node or the database fails.
+- Tested with the client's release 0.8.0, through a whole life on two nodes, also
+  when a node or the database fails. A device of that release that is held while
+  it is away no longer loses its last messages: it sends them after its release.

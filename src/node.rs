@@ -304,8 +304,8 @@ impl Node {
             if !allowed.is_empty() {
                 until_done!("storing", self.store.add_messages(&allowed));
             }
-            // Also those of held devices, which are dropped. The client sends a message again after a lost connection, before
-            // it knows that it is held, and a refusal could keep it away for minutes.
+            // Also those of held devices, which are dropped. They were on their way when the hold came, or the client, up to
+            // release 0.7.0, sent them again after a lost connection. A refusal could keep it away for minutes.
             for m in &batch {
                 if m.publish.qos > 0 {
                     m.device.puback(m.publish.packet_id, 0); // only now is it safe
