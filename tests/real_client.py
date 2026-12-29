@@ -97,9 +97,10 @@ def results():
 
 
 def back_again(look, what, seconds=90):
-    """Answers its newest registration, as a real back end does, until `look`. Since client 0.8.0 its unacknowledged messages wait for that."""
+    """Answers its newest registration, as a real back end does, until `look`. Since client 0.8.0 its unacknowledged messages wait for
+    that. Before, they came first."""
     end, answered = time.monotonic() + seconds, req
-    while not look():
+    while answered == req or not look():
         if time.monotonic() > end:
             check(False, what)
         newest = next(json.loads(base64.b64decode(x["payload_b64"]))["req"] for x in get(f"/messages/{SERIAL}?limit=100")

@@ -135,7 +135,8 @@ One run with the real client, on two gateway nodes, with certificates whose comm
 7. It is let in again, limited. It is released, and works.
 
 Every "must" above has its own test besides. The client's version is pinned in `scripts/check.sh`, by its commit. A new client
-release moves the pin together with this page. Testing with its latest code every week is still to be built.
+release moves the pin together with this page. Every week GitHub tests
+with its latest code too ([weekly.yml](../.github/workflows/weekly.yml)), and opens an issue if that fails.
 
 ## Decided
 

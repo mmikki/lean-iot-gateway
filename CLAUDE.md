@@ -17,10 +17,12 @@ is missing):
   while working. CI runs its steps `lint unit`, `component` and
   `vulnerabilities` as jobs of those names. Each part's output goes to
   `build/check/PART.log`.
-- **The real client:** `scripts/check.sh real-client`, on this computer
-  only: it builds its device from ../lean-iot-cloud-demo.
+- **The real client:** `scripts/check.sh real-client`, on this computer:
+  it builds its device from ../lean-iot-cloud-demo. GitHub runs it every
+  week only, with `health` and `firmware`, with the pinned client and its
+  latest code (`CLIENT=main`), and opens an issue when it fails.
 - **The evidence pack** reads `.github/evidence.toml`: a new file needs
   an area there, a new kind of check a rule. CI doesn't run `real-client`,
-  `health` and `firmware`: a change that V3 flags says whether they were
-  run.
+  `health` and `firmware` for a pull request: a change that V3 flags says
+  whether they were run.
 - **Never commit** `build/` or `target/`.

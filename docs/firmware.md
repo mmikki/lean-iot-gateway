@@ -141,7 +141,7 @@ It isn't part of the gateway. lean-iot-cloud-demo has one to copy (`piece()` in
 | Somebody holds up the table: messages are stored and acknowledged all the same, in their order | The same |
 | The right `firmware` allows nothing else | [test_access.py](../tests/test_access.py) |
 | A fast update isn't a flood. Questions without end still end in an alarm and a hold, and a few of them don't hide a flood | [tests.rs](../src/tests.rs) |
-| **The real firmware updates itself through the gateway** | [firmware.py](../tests/firmware.py), run by `scripts/check.sh firmware`, on a developer's computer only |
+| **The real firmware updates itself through the gateway** | [firmware.py](../tests/firmware.py), run by `scripts/check.sh firmware`, on a developer's computer, and on GitHub every week |
 
 **With the real firmware,** of client 0.7.0, on an emulated board, on 28 December 2026: while it was held, it read 214 KB with 419 questions, started the new version on trial, and was
 sure of it 15 seconds after the order. Then it was released and took another version, while the service was away for 9 seconds. It asked again by itself, and lost nothing.
