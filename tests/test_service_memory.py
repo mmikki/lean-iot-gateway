@@ -63,10 +63,10 @@ def test_who_sends_it_anyway_can_read_why(nodes):
 
 def test_the_connection_can_be_used_again(g):
     with tls(g) as s:
-        threading.Thread(target=s.sendall, args=(request("POST", "/publish", "command", b"x" * 9 * MB),), daemon=True).start()
-        assert answer(s)[0] == 413
+        s.sendall(request("POST", "/publish", "command", b"x" * MB, length=9 * MB))     # in one thread: Python can't read and write TLS in two
+        assert answer(s)[0] == 413                                  # before the rest of the body is sent
+        s.sendall(b"x" * 8 * MB)
         wait_for(lambda: stats(g)["http_connections"] == 2, what="end of the other connections")
-        time.sleep(1)                                               # the rest of the body is on its way
         assert ask(s, "POST", "/publish", "command", b"[]") == (200, b"[]")
 
 
