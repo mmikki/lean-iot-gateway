@@ -31,7 +31,7 @@ curl --cacert internal-ca.pem -H @header "https://node1.internal:8080/inbox?afte
 - **Store `next` together with your work,** in one transaction of your own database. Then a crash loses nothing and repeats nothing.
 - **A place is text.** Don't calculate with it, and don't compare two. It is the same on every node.
 - **The order is right for good.** A message is given only when nothing can appear before it any more, also with several nodes that store at the same time.
-- **Expect the same message twice.** A device sends it again if the connection broke before the acknowledgement. Registrations have `req` and
+- **Expect the same message twice.** A device sends it again if the connection broke before the acknowledgement. The gateway stores it again if the database's answer was lost. Registrations have `req` and
   replies their command's ID to tell.
 - **Don't let one bad message stop you.** Write down what you can't handle, and go on.
 - **One reader for each service.** Two with the same place do everything twice. For more speed, share the devices between them.
