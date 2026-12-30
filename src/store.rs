@@ -170,7 +170,8 @@ impl Store {
         // A node that freezes while storing keeps its transaction open, and whoever
         // reads messages in order must wait for that: so limit it.
         // All that is long is read in the order of an index, and only as much as was asked for. A wrong guess of the database about how
-        // much there is would make it read everything and sort it, each time, just when a service is far behind.
+        // much there is would make it read everything and sort it, each time, just when a service is far behind. But what picks some rows
+        // out of many and needs them in order must sort: see unregister().
         config.options("-c transaction_timeout=5s -c enable_sort=off");
         let manager = match ca {
             Some(file) => Manager::new(config, MakeRustlsConnect::new(crate::tls::client(file)?)),
@@ -390,16 +391,17 @@ impl Store {
     }
 
     /// Only if the row is still about that connection.
-    pub async fn unregister(&self, gone: &HashMap<Uuid, String>) -> Result<u64> {
+    pub async fn unregister(&self, gone: &HashMap<Uuid, String>) -> Result<()> {
         let (epochs, ids): (Vec<Uuid>, Vec<&str>) = gone.iter().map(|(e, i)| (*e, i.as_str())).unzip();
-        self.execute(
-            "WITH mine AS MATERIALIZED (
+        let sql = "WITH mine AS MATERIALIZED (
                 SELECT client_id FROM session JOIN unnest($1::text[], $2::uuid[]) AS u(i, e) ON client_id = i AND epoch = e
                 ORDER BY client_id FOR UPDATE OF session)
-            DELETE FROM session USING mine WHERE session.client_id = mine.client_id",
-            &[&ids, &epochs],
-        )
-        .await
+            DELETE FROM session USING mine WHERE session.client_id = mine.client_id";
+        transaction!(self, |t| {
+            // Or the database compares each of them with each device that is connected: 1,000 of 100,000 took 14 s.
+            t.batch_execute("SET LOCAL enable_sort = on").await?;
+            query(&t, sql, &[&ids, &epochs]).await?;
+        })
     }
 
     pub async fn owners(&self, clients: &[&str]) -> Result<HashMap<String, String>> {

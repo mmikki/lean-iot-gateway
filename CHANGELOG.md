@@ -24,6 +24,9 @@ tested with.
 - An acknowledged message is always stored. Before, some could be lost if the
   database ended the node's connection at the moment of storing them, such as
   when it stopped or handed over to another.
+- Many devices can disconnect at once, such as when a mobile network fails. Before,
+  since 28 December 2026, a node could stop taking devices when hundreds left among
+  100,000 connected ones, until it was restarted.
 - A device's older question for firmware never replaces a newer one. Before, it could
   when the device had moved to another node, and the device had to ask again. The
   question's `at` is now when the gateway got it, not when it was in the table.

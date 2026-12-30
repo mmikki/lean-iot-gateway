@@ -104,3 +104,21 @@ def test_the_database_away_for_a_while(nodes, db, stored, name):
     assert list(dict.fromkeys(p for _, p in stored(name, 1000))) == [str(i).encode() for i in range(1000)]
     time.sleep(1)
     Raw(nodes[1].mqtt, name + "2")                               # the pools recover
+
+
+def test_many_devices_leave_at_once(nodes, db, name):
+    """As when a mobile network fails, with very many others connected. What takes the database longer than 5 seconds is ended and tried
+    again, for ever, and nobody gets in meanwhile."""
+    others = name + "-other-"
+    db.execute("INSERT INTO session (client_id, node_id, epoch) SELECT %s || i, (SELECT node_id FROM node LIMIT 1), gen_random_uuid() "
+               "FROM generate_series(1, 100000) AS i", (others,))
+    try:
+        devices = [Raw(nodes[0].mqtt, f"{name}-{i}") for i in range(800)]
+        for d in devices:
+            d.s.close()
+        time.sleep(0.5)
+        assert Raw(nodes[0].mqtt, name).code == 0
+        left = "SELECT count(*) FROM session WHERE client_id LIKE %s AND client_id NOT LIKE %s"
+        wait_for(lambda: db.execute(left, (name + "-%", others + "%")).fetchone() == (0,), what="end of the 800")
+    finally:
+        db.execute("DELETE FROM session WHERE client_id LIKE %s", (others + "%",))
