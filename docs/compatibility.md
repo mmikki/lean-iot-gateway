@@ -88,7 +88,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | M9 | A shutdown or a lost node says 0x8B where it can, so devices return at their normal pace | Must | Tested | C, A |
 | M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
 | M11 | Nothing larger than the device's Maximum Packet Size (1,024 bytes by default) is sent. The sender is told `too_large` | Must | Tested | U, C |
-| M12 | Message expiry, content type and payload format are passed on in both directions. The forwarder uses them (FWD-13) | Should | Missing: read and dropped | U, C, A |
+| M12 | Message expiry, content type and payload format are passed on in both directions ([how](messages.md#type-text-and-time)). The forwarder uses them (FWD-13) | Should | Real client, as a forwarder with a broker of its own. Hostile ones: tested | U, C, A |
 | M13 | The will (MQTT-9). The gateway knows when a device is gone, and could store it | Should | Accepted and ignored | C |
 | M14 | Retained messages | No | Announced in CONNACK. The forwarder then holds retained QoS 1 messages back, so its rules mustn't ask for retain | |
 | M15 | Stored sessions, and QoS 1 to the device | No | The cloud guide says to expect a reply to each command and send again, and to send none before `stored`. So a queue isn't needed | |

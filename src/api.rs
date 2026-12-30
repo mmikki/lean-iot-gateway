@@ -1,8 +1,9 @@
 //! The HTTP interface: for the back end, and for the other nodes.
 
 use crate::access::{Caller, Right};
+use crate::codec::{About, LONGEST_TYPE};
 use crate::https::{Connection, Memory};
-use crate::node::{Down, Node, Outcome, QUESTION};
+use crate::node::{Arrived, Down, Node, Outcome, QUESTION};
 use crate::store::{self, Decision, Place};
 use axum::body::{Body, HttpBody, to_bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
@@ -94,6 +95,10 @@ struct Order {
     topic: String,
     payload: Option<String>,
     payload_b64: Option<String>,
+    content_type: Option<String>,
+    #[serde(default)]
+    text: bool,
+    expires_s: Option<u32>,
 }
 
 async fn publish(
@@ -122,7 +127,11 @@ async fn publish(
             (None, Some(text)) => text.into_bytes(),
             _ => return Err(bad("no payload")),
         };
-        Ok(Down { client: x.client, topic, payload })
+        let about = About { content_type: x.content_type, text: x.text, expires_s: x.expires_s };
+        if !about.fits() {
+            return Err(bad(format!("content_type: at most {LONGEST_TYPE} bytes. expires_s: from 1")));
+        }
+        Ok(Down { client: x.client, topic, payload, about })
     };
     let messages = orders.into_iter().map(read).collect::<Result<_, _>>()?;
     node.publish(messages).await.map(Json).map_err(failed)
@@ -155,8 +164,18 @@ async fn messages(
     let limit = limit(&q, 20)?;
     let memory = turn(&node, &connection, LONGEST_ANSWER.min(limit as usize * LONGEST_MESSAGE)).await?;
     let rows = node.store.messages(&client, limit, LONGEST_ANSWER as i64).await.map_err(failed)?;
-    let row = |(id, topic, payload, at)| json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode::<Vec<u8>>(payload), "at": at});
+    let row = |(id, topic, payload, at, about)| {
+        with(json!({"id": id, "topic": topic, "payload_b64": BASE64_STANDARD.encode::<Vec<u8>>(payload), "at": at}), about)
+    };
     held(rows.into_iter().map(row).collect(), memory)
+}
+
+/// A message, and what its device said about it.
+fn with(mut message: Value, about: About) -> Value {
+    if let (Some(m), Ok(Value::Object(more))) = (message.as_object_mut(), serde_json::to_value(about)) {
+        m.extend(more);
+    }
+    message
 }
 
 fn limit(q: &HashMap<String, String>, usual: i64) -> Result<i64, Failure> {
@@ -204,7 +223,13 @@ async fn inbox(
             "this place is from another database. Was this one restored? Then begin at a new place".into(),
         ));
     }
-    let message = |(place, client, topic, payload, at): (Place, String, String, Vec<u8>, String)| json!({"place": written(place), "client": client, "topic": topic, "payload_b64": BASE64_STANDARD.encode(payload), "at": at});
+    let message = |m: store::Stored| {
+        let payload = BASE64_STANDARD.encode(m.payload);
+        with(
+            json!({"place": written(m.place), "client": m.client, "topic": m.topic, "payload_b64": payload, "at": m.at}),
+            m.about,
+        )
+    };
     let messages: Vec<Value> = new.messages.into_iter().map(message).collect();
     held(json!({"messages": messages, "next": written(new.next), "more": new.more, "missed": new.missed}), memory)
 }
@@ -279,8 +304,11 @@ async fn close_alarms(State(node): App, Extension(caller): Who, body: Bytes) -> 
 }
 
 async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
-    let body: Vec<(String, String, String)> = parse(body)?;
-    let read = |(client, topic, payload)| Ok(Down { client, topic, payload: hex::decode::<String>(payload).map_err(bad)? });
+    let body: Vec<Arrived> = parse(body)?;
+    let read = |Arrived(client, topic, payload, about)| {
+        let payload = hex::decode(payload).map_err(bad)?;
+        if about.fits() { Ok(Down { client, topic, payload, about }) } else { Err(bad("content_type or expires_s")) }
+    };
     let messages = body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?;
     node.deliver(&messages).await.map(Json).map_err(failed)
 }

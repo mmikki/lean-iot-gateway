@@ -424,13 +424,13 @@ impl Device {
     }
 
     /// "sent" says that the bytes are on their way to the socket, never that they arrived.
-    pub fn send(&self, topic: &str, payload: &[u8]) -> &'static str {
+    pub fn send(&self, topic: &str, about: &m::About, payload: &[u8]) -> &'static str {
         let Some(i) = self.identity.get() else { return "offline" };
         let mut s = self.state.lock().unwrap();
         if s.closed || !s.ready {
             return "offline";
         }
-        let data = m::write_publish(topic, payload, i.version);
+        let data = m::write_publish(topic, about, payload, i.version);
         if i.max_packet > 0 && data.len() > i.max_packet {
             return "too_large";
         }

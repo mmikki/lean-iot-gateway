@@ -54,11 +54,12 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`: tests/milestone.py, or `held` or `trouble`: tests/health.py
-    local script="tests/real_client.py $1" own_nodes=
+real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone` or `forwarder`: tests/$1.py, or `held` or `trouble`: tests/health.py
+    local script="tests/real_client.py $1" own_nodes= image_of=linux
     case $1 in
     milestone) script=tests/milestone.py own_nodes=yes ;;
     held | trouble) script="tests/health.py $1" own_nodes=yes ;;
+    forwarder) script=tests/forwarder.py image_of=forwarder ;;
     esac
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
@@ -71,7 +72,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
         -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
-    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-linux" \
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-$image_of" \
         sh -c 'ln -s /out/devices /devices
             options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
             options "\"--health\"," ""      # only the scenarios about it: a report is one more message to count
@@ -80,6 +81,10 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
             held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
             trouble) options "\"--model\"" "\"--health\", \"--modem\", \"/tmp/modem\", \"--io-fail-every\", \"2\", \"--model\""
                 python3 /client/modem_trouble.py & ;;
+            forwarder) options "\"iotc-ref\"" "\"iotc-forwarder\""      # without registering, its rules are in the file
+                options "\"--register\", \"--reg-ack-timeout\", \"2000\"" "\"--publish-limit\", \"0,0\", \"--forwarder\", \"/client/forwarder.json\""
+                options "\"--monitor-check\", os.environ.get(\"CHECK_S\", \"43200\"), " ""
+                local-broker -c /client/mosquitto.conf & ;;
             esac
             python3 /usr/local/lib/demo/run_devices.py | tee /out/device.log'
     in_pod --rm -v "$pod:/keys:ro" -v "$PWD/build/client:/client:ro,z" $image:tests python $script; local result=$?
@@ -94,7 +99,12 @@ client-images() { # its Linux application, and its simulated modem and schemas
     rm -rf build/client; mkdir build/client
     client-image linux && client-image source &&
         podman run --rm "$device-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
-        cp tests/modem_trouble.py build/client/
+        cp tests/modem_trouble.py build/client/ &&
+        podman build -q --build-arg "SOURCE=$device-source" --build-arg "LINUX=$device-linux" -t "$device-forwarder" -f tests/forwarder.Containerfile tests || return 1
+    printf 'listener 1884 127.0.0.1\nallow_anonymous true\n' > build/client/mosquitto.conf
+    printf '%s\n' '{"v": 1, "local": {"broker": "127.0.0.1:1884", "session_expiry_s": 3600}, "memory": {"window": 16}, "fwd": {"rules": [' \
+        '{"name": "telemetry", "dir": "up", "from": "sensors/+/data", "to": "telemetry/{2}"},' \
+        '{"name": "commands", "dir": "down", "from": "cmd/#", "to": "actuators/{#}"}]}}' > build/client/forwarder.json
 }
 firmware-images() { client-image maker && client-image boards; }   # who builds and signs the reference firmware, and the emulated boards
 firmware() {      # tests/firmware.py: a board, and two new versions of its software
@@ -138,7 +148,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; finish ;;
+    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client forwarder; finish ;;
     firmware) start firmware ;;                                         # beside those after it
     health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
     esac

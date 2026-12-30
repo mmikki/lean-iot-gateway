@@ -11,7 +11,7 @@ markers = ["process"]
 
 # What is run that isn't ours, and which versions.
 [areas.packages]
-paths = ["Cargo.toml", "Cargo.lock", "Containerfile", ".containerignore", "tests/requirements.*"]
+paths = ["Cargo.toml", "Cargo.lock", "Containerfile", ".containerignore", "tests/forwarder.Containerfile", "tests/requirements.*"]
 markers = ["sensitive"]
 
 [areas.tests-unit]
@@ -47,7 +47,7 @@ paths = ["src/**"]
 
 # With the real client, on a developer's computer only.
 [areas.tests-real]
-paths = ["tests/cloud.py", "tests/firmware.py", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py"]
+paths = ["tests/cloud.py", "tests/firmware.py", "tests/forwarder.py", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py"]
 
 [areas.tests]
 paths = ["tests/**"]
@@ -61,7 +61,7 @@ markers = ["docs"]
 [cant_test]
 "the real client" = [
     "src/tls.rs", "src/codec.rs", "src/device.rs", "src/limits.rs", "src/node.rs", "src/store.rs", "schema.sql",
-    "tests/cloud.py", "tests/firmware.py", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py",
+    "tests/cloud.py", "tests/firmware.py", "tests/forwarder.*", "tests/health.py", "tests/milestone.py", "tests/modem_trouble.py", "tests/real_client.py",
 ]
 
 # The gate log (release-process.md, section 15.1): each rule's pattern makes its gate weaker when a match is removed, or when
@@ -89,7 +89,7 @@ renames = true
 # The tests with the real client are scripts: what they check is a call each.
 [[gates]]
 id = "G1"
-paths = ["tests/cloud.py", "tests/firmware.py", "tests/health.py", "tests/milestone.py", "tests/real_client.py"]
+paths = ["tests/cloud.py", "tests/firmware.py", "tests/forwarder.py", "tests/health.py", "tests/milestone.py", "tests/real_client.py"]
 removed = '^\s*(check\(.+)'
 renames = true
 

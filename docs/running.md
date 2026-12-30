@@ -27,6 +27,10 @@ CREATE ROLE node1 LOGIN PASSWORD '...' IN ROLE lean_gateway;           -- the no
 **From a version before 28 December 2026:** services had users in the roles `lean_backend`, `lean_firmware` and `lean_auditor`, and read a view `inbox`. Change the services first, then run `create-tables`: it takes the
 view and the roles away. If somebody has made a view of `inbox`, it stops and says so: drop that view first. Then remove the services' users.
 
+**From a version before 30 December 2026:** run `create-tables` first, and then update the nodes. It adds three columns to the table `message`, which takes a moment and changes no message. A new node with old tables takes no devices: it says
+`its tables are from an older version`, waits a minute for `create-tables`, and ends. An older node works with the new tables. While old and new nodes run together, an old one can't pass on [a message with a type or a time](messages.md#type-text-and-time)
+to a device: its sender is told `unknown`.
+
 **How long messages are kept:** 7 whole days, and today. To change it, as the tables' owner:
 
 ```sql

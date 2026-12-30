@@ -13,6 +13,11 @@ tested with.
 
 ## [Unreleased]
 
+- A message's type, whether it is text, and how long it is good (MQTT 5) are
+  passed on, both ways: `content_type`, `text` and `expires_s` in `/inbox`,
+  `/messages` and `/publish`. **Run `create-tables` before you update the nodes:**
+  a new node doesn't start with the old tables. A device that sends broken
+  properties is disconnected (0x81); before, they were ignored.
 - Tested with the client's release 0.8.0, through a whole life on two nodes, also
   when a node or the database fails. A device of that release that is held while
   it is away no longer loses its last messages: it sends them after its release.

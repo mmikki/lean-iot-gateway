@@ -1,6 +1,7 @@
 //! The part of MQTT 3.1.1 and 5 the gateway needs.
 
 use bytes::{Buf, Bytes, BytesMut};
+use serde::{Deserialize, Serialize};
 
 pub const CONNECT: u8 = 1;
 pub const CONNACK: u8 = 2;
@@ -31,8 +32,53 @@ pub struct Connect {
     pub max_packet: usize, // the largest packet the client takes; 0: no limit
 }
 
+/// What MQTT 5 says about a message, as far as it is passed on. The names are those that services and nodes see: docs/messages.md.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool, // the sender says that the payload is UTF-8. Nobody has checked it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_s: Option<u32>,
+}
+
+/// Of a content type, in bytes: as much as lean-c-iot-client takes (IOTC_CONTENT_TYPE_MAX).
+pub const LONGEST_TYPE: usize = 64;
+
+impl About {
+    pub fn is_nothing(&self) -> bool {
+        *self == About::default()
+    }
+
+    /// What a service or a node may ask to send.
+    pub fn fits(&self) -> bool {
+        self.content_type.as_ref().is_none_or(|t| t.len() <= LONGEST_TYPE && !t.contains('\0')) && self.expires_s != Some(0)
+    }
+
+    /// As MQTT 5's properties, for a PUBLISH. At most 74 bytes, so their length takes one.
+    fn written(&self) -> Vec<u8> {
+        let mut out = vec![0];
+        if self.text {
+            out.extend([0x01, 1]);
+        }
+        if let Some(s) = self.expires_s {
+            out.push(0x02);
+            out.extend(s.to_be_bytes());
+        }
+        if let Some(t) = &self.content_type {
+            out.push(0x03);
+            out.extend((t.len() as u16).to_be_bytes());
+            out.extend(t.as_bytes());
+        }
+        out[0] = out.len() as u8 - 1;
+        out
+    }
+}
+
 pub struct Publish {
     pub topic: String,
+    pub about: About,
     pub payload: Bytes,
     pub qos: u8,
     pub retain: bool,
@@ -144,10 +190,34 @@ pub fn read_publish(flags: u8, body: Bytes, version: u8) -> Result<Publish, Erro
         3 => return Err(Malformed),
         _ => f.packet_id()?,
     };
-    if version == V5 {
-        f.properties()?;
+    let about = if version == V5 { read_about(f.properties()?)? } else { About::default() };
+    Ok(Publish { topic, about, payload: f.0, qos, retain: flags & 1 != 0, packet_id })
+}
+
+/// The three that are passed on, each at most once. The others are read, so that these are found, and dropped. A topic alias (0x23)
+/// isn't one of them: CONNACK allows none.
+fn read_about(mut p: Fields) -> Result<About, Error> {
+    let (mut content_type, mut text, mut expires_s) = (None, None, None);
+    while !p.0.is_empty() {
+        let again = match p.u8()? {
+            0x01 => text
+                .replace(match p.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Malformed),
+                })
+                .is_some(),
+            0x02 => expires_s.replace(p.u32()?).is_some(),
+            0x03 => content_type.replace(p.string()?).is_some(),
+            0x08 | 0x09 => p.binary().map(|_| false)?,
+            0x26 => p.binary().and(p.binary()).map(|_| false)?,
+            _ => return Err(Malformed),
+        };
+        if again {
+            return Err(Malformed);
+        }
     }
-    Ok(Publish { topic, payload: f.0, qos, retain: flags & 1 != 0, packet_id })
+    Ok(About { content_type, text: text.unwrap_or_default(), expires_s })
 }
 
 /// The packet identifier and topic filters of SUBSCRIBE (with options) or UNSUBSCRIBE.
@@ -187,7 +257,8 @@ pub fn packet(kind: u8, flags: u8, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-pub fn write_publish(topic: &str, payload: &[u8], version: u8) -> Vec<u8> {
-    let properties: &[u8] = if version == V5 { &[0] } else { &[] };
-    packet(PUBLISH, 0, &[&(topic.len() as u16).to_be_bytes(), topic.as_bytes(), properties, payload])
+/// MQTT 3.1.1 can't say anything `about` it.
+pub fn write_publish(topic: &str, about: &About, payload: &[u8], version: u8) -> Vec<u8> {
+    let properties = if version == V5 { about.written() } else { Vec::new() };
+    packet(PUBLISH, 0, &[&(topic.len() as u16).to_be_bytes(), topic.as_bytes(), &properties, payload])
 }

@@ -26,6 +26,7 @@ curl --cacert internal-ca.pem -H @header "https://node1.internal:8080/inbox?afte
 | `client` | The device, from its certificate. The gateway has checked it |
 | `payload_b64` | Any bytes, in base64. **Not checked:** a broken or hostile device can send anything |
 | `at` | When the gateway got it, by that node's clock. Don't sort by it |
+| `content_type`, `text`, `expires_s` | [What the device said about it](#type-text-and-time), only if it did |
 
 - **Ask again at once** if `more` is true. Otherwise wait a little: 20 to 500 ms, as fast as you need to answer. An empty answer costs next to nothing.
 - **Store `next` together with your work,** in one transaction of your own database. Then a crash loses nothing and repeats nothing.
@@ -37,6 +38,21 @@ curl --cacert internal-ca.pem -H @header "https://node1.internal:8080/inbox?afte
 - **One reader for each service.** Two with the same place do everything twice. For more speed, share the devices between them.
 
 **How fast:** 90,000 messages a second of 200 bytes on one connection, on a laptop on 28 December 2026. The node used a third of a processor core for it.
+
+## Type, text and time
+
+MQTT 5 lets the sender say three things about a message. The gateway passes them on, both ways, and doesn't judge them. A device with MQTT 3.1.1 can't say or hear them.
+
+| | Means |
+|---|---|
+| `content_type` | What it is, such as `application/cbor`. At most 64 bytes, as in the client. A device's longer one is left out and counted (`up_type_dropped`), and the message is stored |
+| `text` | `true`: the sender says that the payload is UTF-8. **Not checked** |
+| `expires_s` | From a device: it was good for so many seconds after `at` |
+
+- **A message that has expired is still given to you.** If the gateway hid it, nobody would know that it was lost. Compare `at` and `expires_s` with your clock, and decide.
+- **To send them,** put the same three in the message for `/publish`: `{"client": "SN-1", "topic": "cmd", "payload": "{}", "content_type": "application/json", "text": true, "expires_s": 60}`. What can't be is refused with `400`, and nothing of the call is sent.
+- **On the way down, the time counts from when the device gets it.** The gateway keeps no message for an absent device. But one can be on its way for minutes if the connection stands still, and then it still says `60`. So if a command must not come late, put the time itself in it.
+- **What else MQTT 5 can say,** such as user properties, is dropped.
 
 ## Which messages you get
 
