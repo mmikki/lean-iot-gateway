@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS message (
     PRIMARY KEY (txid, id, stored_at)
 ) PARTITION BY RANGE (stored_at);
 CREATE INDEX IF NOT EXISTS message_client ON message (client_id, id DESC);
+-- What MQTT 5 said about it, null where the device didn't: since 30 December 2026. Asked first, because adding a column waits for
+-- everybody who reads or writes, and they for it, also when there is nothing to add.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.message'::regclass AND attname = 'expires_s' AND NOT attisdropped) THEN
+        ALTER TABLE public.message ADD COLUMN content_type text, ADD COLUMN is_text boolean,
+            ADD COLUMN expires_s bigint;                        -- so long after received_at
+    END IF;
+END $$;
 
 -- How many whole days messages are kept, besides today. The tables' owner may change it.
 -- `lost_*`: the last message deleted. A service that is still before it has missed some.

@@ -1,6 +1,7 @@
 //! PostgreSQL: the messages, and the directory of who is connected where.
 //! The tables are in schema.sql.
 
+use crate::codec::About;
 use crate::limits::{Alarm, Limits};
 use crate::node::Message;
 use bytes::Bytes;
@@ -55,9 +56,24 @@ pub struct Registered {
 /// A message's place in the order in which services read.
 pub type Place = (u64, i64);
 
+pub struct Stored {
+    pub place: Place,
+    pub client: String,
+    pub topic: String,
+    pub payload: Vec<u8>,
+    pub at: String,
+    pub about: About,
+}
+
+/// From three columns, the first of them this one. Null: the device didn't say.
+fn about(r: &Row, first: usize) -> About {
+    let expires_s = r.get::<_, Option<i64>>(first + 2).and_then(|s| s.try_into().ok());
+    About { content_type: r.get(first), text: r.get::<_, Option<bool>>(first + 1).unwrap_or_default(), expires_s }
+}
+
 /// What comes after a place: docs/messages.md.
 pub struct Inbox {
-    pub messages: Vec<(Place, String, String, Vec<u8>, String)>,
+    pub messages: Vec<Stored>,
     pub next: Place,
     pub more: bool,
     pub missed: bool, // some were deleted before the service came
@@ -166,7 +182,7 @@ impl Store {
     pub async fn open(dsn: &str, insecure: bool) -> Result<Store> {
         let store = Store::connect(dsn, insecure)?;
         for attempt in 0.. {
-            match store.owns_the_tables().await {
+            match store.looks_at_the_tables().await {
                 // Then a break-in through the gateway could also change the record of who decided what.
                 Ok(true) if !insecure => {
                     return Err("this database user owns the tables: use one with only the role lean_gateway (schema.sql)".into());
@@ -185,9 +201,13 @@ impl Store {
         Ok(once!(self, |c| c.query_one("SELECT message_days()", &[]).await?)?.get(0))
     }
 
-    async fn owns_the_tables(&self) -> Result<bool> {
-        let sql = "SELECT pg_has_role(relowner, 'USAGE') FROM pg_class WHERE oid = 'decision'::regclass";
-        Ok(once!(self, |c| c.query_one(sql, &[]).await?)?.get(0))
+    /// Whether this user owns them. An error if they are missing, or older than this program: then no message could be stored.
+    async fn looks_at_the_tables(&self) -> Result<bool> {
+        let sql = "SELECT pg_has_role(relowner, 'USAGE'), EXISTS (SELECT 1 FROM pg_attribute
+                WHERE attrelid = 'message'::regclass AND attname = 'expires_s' AND NOT attisdropped)
+            FROM pg_class WHERE oid = 'decision'::regclass";
+        let row = once!(self, |c| c.query_one(sql, &[]).await?)?;
+        if row.get(1) { Ok(row.get(0)) } else { Err("its tables are from an older version".into()) }
     }
 
     pub async fn create_tables(dsn: &str, insecure: bool) -> Result<Store> {
@@ -210,10 +230,15 @@ impl Store {
     /// database ends the connection just then: but it waits for the answer to a COMMIT.
     pub async fn add_messages(&self, batch: &[&Message]) -> Result<()> {
         transaction!(self, |t| {
-            let sink = t.copy_in("COPY message (client_id, topic, payload, received_at) FROM STDIN BINARY").await?;
-            let mut rows = pin!(BinaryCopyInWriter::new(sink, &[Type::TEXT, Type::TEXT, Type::BYTEA, Type::TIMESTAMPTZ]));
+            let sql = "COPY message (client_id, topic, payload, received_at, content_type, is_text, expires_s) FROM STDIN BINARY";
+            let types = [Type::TEXT, Type::TEXT, Type::BYTEA, Type::TIMESTAMPTZ, Type::TEXT, Type::BOOL, Type::INT8];
+            let mut rows = pin!(BinaryCopyInWriter::new(t.copy_in(sql).await?, &types));
             for m in batch {
-                rows.as_mut().write(&[&m.device.client_id(), &m.publish.topic, &&m.publish.payload[..], &m.at]).await?;
+                let p = &m.publish;
+                let (text, expires_s) = (p.about.text.then_some(true), p.about.expires_s.map(i64::from));
+                rows.as_mut()
+                    .write(&[&m.device.client_id(), &p.topic, &&p.payload[..], &m.at, &p.about.content_type, &text, &expires_s])
+                    .await?;
             }
             rows.finish().await?;
         })
@@ -232,13 +257,15 @@ impl Store {
     }
 
     /// The newest: so many, or so many bytes of them, but at least one.
-    pub async fn messages(&self, client: &str, limit: i64, bytes: i64) -> Result<Vec<(i64, String, Vec<u8>, String)>> {
-        let sql = "SELECT id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
-            FROM (SELECT *, row_number() OVER newest AS n, sum(octet_length(topic) + octet_length(payload)) OVER newest AS size
+    pub async fn messages(&self, client: &str, limit: i64, bytes: i64) -> Result<Vec<(i64, String, Vec<u8>, String, About)>> {
+        let sql = "SELECT id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                content_type, is_text, expires_s
+            FROM (SELECT *, row_number() OVER newest AS n, sum(octet_length(topic) + octet_length(payload) + coalesce(octet_length(content_type), 0))
+                    OVER newest AS size
                 FROM (SELECT * FROM message WHERE client_id = $1 ORDER BY id DESC LIMIT $2) AS last WINDOW newest AS (ORDER BY id DESC)) AS last
             WHERE n = 1 OR size <= $3 ORDER BY id DESC";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&client, &limit, &bytes]).await?)?;
-        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), about(r, 4))).collect())
     }
 
     /// The place of the newest message that can be read.
@@ -254,18 +281,20 @@ impl Store {
         // Whoever may read few of them must get past the others, and not look at all of them at once.
         let look = if topics.is_some() { LOOK_AT.max(limit) } else { limit };
         let sql = "WITH seen AS MATERIALIZED (
-                SELECT txid, id, client_id, topic, received_at,
+                SELECT txid, id, client_id, topic, received_at, content_type, is_text, expires_s,
                     CASE WHEN $4::text[] IS NULL OR split_part(topic, '/', 3) = ANY($4) THEN payload END AS payload
                 FROM message WHERE txid < pg_snapshot_xmin(pg_current_snapshot()) AND (txid, id) > ($1::text::xid8, $2)
                 ORDER BY txid, id LIMIT $3),
             good AS (
-                SELECT *, row_number() OVER place AS n, sum(octet_length(topic) + octet_length(payload)) OVER place AS size
+                SELECT *, row_number() OVER place AS n, sum(octet_length(topic) + octet_length(payload)
+                    + coalesce(octet_length(content_type), 0)) OVER place AS size
                 FROM (SELECT * FROM seen WHERE payload IS NOT NULL ORDER BY txid, id LIMIT $5) AS good
                 WINDOW place AS (ORDER BY txid, id))
             SELECT (SELECT count(*) FROM seen), (SELECT txid::text FROM seen ORDER BY txid DESC, id DESC LIMIT 1),
                 (SELECT id FROM seen ORDER BY txid DESC, id DESC LIMIT 1), (SELECT count(*) FROM good),
                 (SELECT (lost_txid, lost_id) > ($1::text::xid8, $2) FROM retention), $1::text::xid8 >= pg_snapshot_xmax(pg_current_snapshot()),
-                good.txid::text, good.id, client_id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+                good.txid::text, good.id, client_id, topic, payload, to_char(received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                content_type, is_text, expires_s
             FROM (SELECT) AS one LEFT JOIN good ON n = 1 OR size <= $6 ORDER BY good.txid, good.id";
         let args: Args = &[&after.0.to_string(), &after.1, &look, &topics, &limit, &bytes];
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, args).await?)?;
@@ -274,12 +303,19 @@ impl Store {
         let mut messages = Vec::new();
         for r in &rows {
             if let Some(txid) = r.get::<_, Option<&str>>(6) {
-                messages.push(((txid.parse()?, r.get(7)), r.get(8), r.get(9), r.get(10), r.get(11)));
+                messages.push(Stored {
+                    place: (txid.parse()?, r.get(7)),
+                    client: r.get(8),
+                    topic: r.get(9),
+                    payload: r.get(10),
+                    at: r.get(11),
+                    about: about(r, 12),
+                });
             }
         }
         let cut = messages.len() < good as usize || good == limit;
         let next = match (messages.last(), head.get::<_, Option<&str>>(1)) {
-            (Some(last), _) if cut => last.0,
+            (Some(last), _) if cut => last.place,
             (_, Some(txid)) => (txid.parse()?, head.get(2)),
             _ => after,
         };

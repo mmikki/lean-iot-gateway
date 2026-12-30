@@ -2,7 +2,7 @@
 //! nodes.
 
 use crate::access::Access;
-use crate::codec::Publish;
+use crate::codec::{About, LONGEST_TYPE, Publish};
 use crate::device::{Device, SHARED};
 use crate::door::Door;
 use crate::https::Connections;
@@ -15,8 +15,8 @@ use hyper::header::AUTHORIZATION;
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -61,7 +61,21 @@ pub struct Down {
     pub client: String,
     pub topic: String,
     pub payload: Vec<u8>,
+    pub about: About,
 }
+
+/// A message on its way to another node: a list, with its bytes in hexadecimal. `about` only where there is something to say. So a node
+/// from before 30 December 2026 can read the others.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Passed<'a> {
+    Alone(&'a str, &'a str, String),
+    With(&'a str, &'a str, String, &'a About),
+}
+
+/// The same, as it arrives.
+#[derive(Deserialize)]
+pub struct Arrived(pub String, pub String, pub String, #[serde(default)] pub About);
 
 pub type Outcome = Cow<'static, str>;
 
@@ -259,7 +273,12 @@ impl Node {
     async fn enqueue(&self, device: &Arc<Device>, mut publish: Publish, fate: Fate) {
         let at = SystemTime::now();
         publish.payload = Bytes::copy_from_slice(&publish.payload); // or it keeps the whole block that it was read into
-        let size = publish.topic.len() + publish.payload.len() + OVERHEAD;
+        if publish.about.content_type.as_ref().is_some_and(|t| t.len() > LONGEST_TYPE) {
+            self.count("up_type_dropped", 1); // the message is worth more than its type
+            publish.about.content_type = None;
+        }
+        let size =
+            publish.topic.len() + publish.payload.len() + publish.about.content_type.as_ref().map_or(0, String::len) + OVERHEAD;
         let room = match self.buffer.clone().try_acquire_many_owned(size as u32) {
             Ok(room) => room,
             Err(_) => {
@@ -593,8 +612,15 @@ impl Node {
             }
         }
         let answers = futures_util::future::join_all(by_node.into_iter().map(async |(url, indexes)| {
-            let body: Vec<_> =
-                indexes.iter().map(|&i| (&messages[i].client, &messages[i].topic, hex::encode(&messages[i].payload))).collect();
+            let pass = |&i: &usize| {
+                let (m, payload) = (&messages[i], hex::encode(&messages[i].payload));
+                if m.about.is_nothing() {
+                    Passed::Alone(&m.client, &m.topic, payload)
+                } else {
+                    Passed::With(&m.client, &m.topic, payload, &m.about)
+                }
+            };
+            let body: Vec<_> = indexes.iter().map(pass).collect();
             (self.tell::<Vec<String>>(url, "deliver", &body).await, indexes)
         }))
         .await;
@@ -632,7 +658,7 @@ impl Node {
             .map(|(m, d)| match d {
                 None => "offline".into(),
                 Some(_) if held.contains(m.client.as_str()) && needs_release(m) => "held".into(),
-                Some(d) => d.send(&m.topic, &m.payload).into(),
+                Some(d) => d.send(&m.topic, &m.about, &m.payload).into(),
             })
             .collect();
         self.count("down_sent", results.iter().filter(|r| *r == "sent").count());

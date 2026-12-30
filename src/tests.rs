@@ -17,6 +17,7 @@ fn packets() {
     assert!(!examples.is_empty());
     let unhex = |v: &Value| hex::decode(v.as_str().unwrap().replace(' ', "")).unwrap();
     let spaced = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let about = |v: &Value| if v.is_null() { About::default() } else { serde_json::from_value(v.clone()).unwrap() };
     let mut wrong = Vec::new();
     for x in &examples {
         let (data, version, name) =
@@ -26,12 +27,16 @@ fn packets() {
             "connect" => read_connect(body)
                 .map(|c| json!({"version": c.version, "client_id": c.client_id, "keepalive": c.keepalive, "max_packet": c.max_packet})),
             "publish" => read_publish(x["flags"].as_u64().unwrap() as u8, body, version).map(|p| {
-                json!({"topic": p.topic, "payload": spaced(&p.payload), "qos": p.qos, "packet_id": p.packet_id, "retain": p.retain})
+                let mut x = json!({"topic": p.topic, "payload": spaced(&p.payload), "qos": p.qos, "packet_id": p.packet_id, "retain": p.retain});
+                if !p.about.is_nothing() {
+                    x["about"] = json!(p.about);
+                }
+                x
             }),
             "filters" => read_filters(body, version, x["options"].as_bool().unwrap())
                 .map(|(packet_id, filters)| json!({"packet_id": packet_id, "filters": filters})),
             "write" => {
-                if write_publish(x["topic"].as_str().unwrap(), &unhex(&x["payload"]), version) != data {
+                if write_publish(x["topic"].as_str().unwrap(), &about(&x["about"]), &unhex(&x["payload"]), version) != data {
                     wrong.push(name);
                 }
                 continue;
@@ -402,10 +407,11 @@ fn identity() {
 /// Changes good packets at random; it isn't guided by coverage.
 #[test]
 fn random_input() {
-    let good: [&[u8]; 4] = [
+    let good: [&[u8]; 5] = [
         b"\x10\x10\0\x04MQTT\x05\x02\0\x3c\0\0\x03dev",
         b"\x10\x1a\0\x04MQTT\x05\x02\0\x3c\x0a\x27\0\0\0\x64\x26\0\0\0\0\0\x03dev",
         b"\x32\x0a\0\x03a/b\0\x07\0xy",
+        b"\x30\x1a\0\x03a/b\x12\x01\x01\x02\0\0\x0e\x10\x03\0\x03a/b\x08\0\x02c/xy",
         b"\x82\x09\0\x01\0\0\x03a/b\0",
     ];
     let mut state = 88172645463325252u64;
@@ -436,10 +442,11 @@ fn random_input() {
                 let _ = read_filters(body.clone(), v, true);
                 let _ = read_filters(body.clone(), v, false);
                 if let Ok(p) = read_publish(first & 15, body.clone(), v) {
-                    let mut again = BytesMut::from(&write_publish(&p.topic, &p.payload, v)[..]);
+                    let about = if p.about.fits() { p.about } else { About::default() }; // as src/node.rs sees to
+                    let mut again = BytesMut::from(&write_publish(&p.topic, &about, &p.payload, v)[..]);
                     let (_, body) = take_packet(&mut again, 1 << 28).unwrap().unwrap();
                     let q = read_publish(0, body, v).unwrap();
-                    assert_eq!((q.topic, q.payload), (p.topic, p.payload));
+                    assert_eq!((q.topic, q.about, q.payload), (p.topic, about, p.payload));
                 }
             }
         }
