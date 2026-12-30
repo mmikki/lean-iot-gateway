@@ -31,6 +31,9 @@ view and the roles away. If somebody has made a view of `inbox`, it stops and sa
 `its tables are from an older version`, waits a minute for `create-tables`, and ends. An older node works with the new tables. While old and new nodes run together, an old one can't pass on [a message with a type or a time](messages.md#type-text-and-time)
 to a device: its sender is told `unknown`.
 
+**From a version before 31 December 2026:** the same order. This time `create-tables` adds six columns to the table `session`, for [the devices' wills](messages.md#when-a-device-is-gone). An older node works with them, but says no wills, neither of its own devices nor
+of a dead node that it removes.
+
 **How long messages are kept:** 7 whole days, and today. To change it, as the tables' owner:
 
 ```sql

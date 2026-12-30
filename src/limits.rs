@@ -4,6 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+/// A topic without its d2c/{serial}/ or c2d/{serial}/.
+pub fn below(topic: &str) -> &str {
+    topic.splitn(3, '/').nth(2).unwrap_or_default()
+}
+
 /// Below d2c/{serial}/.
 pub fn may_send(topic: &str) -> bool {
     topic == "register" || topic == "health" || topic == "fw/get" || topic.starts_with("cfg/")

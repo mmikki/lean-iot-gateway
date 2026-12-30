@@ -63,6 +63,7 @@ The device sends a small report to `d2c/{serial}/health` every hour, and at once
 - Sizes are content, topic and 200 bytes for each message, about what the database needs. A day is a UTC day. Firmware questions (`fw/get`) don't count for
   the 5 messages a second, as an update asks 20 times a second. They are slowed down like everything else, but that doesn't count
   towards the 60 seconds: [a fast update is no flood](firmware.md#a-fast-update-is-no-flood). They count for the limits of a day.
+- **A will counts** as a message each time the device connects, whether it is needed or not.
 - **Connecting again and again** (30 times in 10 minutes) gives an alarm, not a hold: a hold wouldn't stop it, and the cause may be the network.
 
 **What a hold does** exists already. The device stays connected. What it sends is acknowledged and dropped, and it gets no commands. Settings, maintenance and new software

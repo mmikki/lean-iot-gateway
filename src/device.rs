@@ -2,7 +2,7 @@
 
 use crate::codec::{self as m, Error};
 use crate::door::Newcomer;
-use crate::limits::{Limits, Meter, Sent, may_send};
+use crate::limits::{self, Limits, Meter, Sent, may_send};
 use crate::node::Node;
 use crate::tls;
 use bytes::{Bytes, BytesMut};
@@ -22,6 +22,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_UNSENT: usize = 256 * 1024; // for one; more is dropped
 const OWN: usize = 8 * 1024; // it always has these. The rest comes from what all share
 pub const SHARED: usize = 64 << 20;
+const LONGEST_WILL: usize = 1024; // with its topic. The database keeps one for each device that is connected
 const LAST_WORDS: Duration = Duration::from_secs(5); // to write them to a device that doesn't read
 
 /// What CONNECT said.
@@ -32,6 +33,22 @@ struct Identity {
     down: String,
     keepalive: u16,
     max_packet: usize,
+}
+
+impl Identity {
+    /// It may publish only below its own d2c/{serial}/.
+    fn owns(&self, topic: &str) -> bool {
+        topic.starts_with(&self.up) && !topic.contains(['+', '#'])
+    }
+}
+
+fn kind_of(topic: &str) -> Sent {
+    match topic {
+        "fw/get" => Sent::Firmware,
+        "health" => Sent::Health,
+        topic if may_send(topic) => Sent::Control,
+        _ => Sent::Other,
+    }
 }
 
 #[derive(Default)]
@@ -70,11 +87,13 @@ pub struct Device {
     pub meter: OnceLock<Arc<Mutex<Meter>>>, // from CONNECT on, the same for its next connection
     limits: Mutex<Option<Arc<Limits>>>,
     state: Mutex<State>,
-    shared: Arc<Semaphore>, // bytes free for all devices
-    wake: Notify,           // something to write, or closed
-    taken: Notify,          // it took what was written
-    closing: Notify,        // for a writer that is stuck
-    decided: Notify,        // the directory has it, or it is closed
+    will: Mutex<Option<m::Will>>, // on its way to the database
+    leaves_will: AtomicBool,      // it is there, and is to be said when the device is gone
+    shared: Arc<Semaphore>,       // bytes free for all devices
+    wake: Notify,                 // something to write, or closed
+    taken: Notify,                // it took what was written
+    closing: Notify,              // for a writer that is stuck
+    decided: Notify,              // the directory has it, or it is closed
 }
 
 /// Why reading ended.
@@ -203,6 +222,8 @@ impl Device {
             meter: OnceLock::new(),
             limits: Mutex::default(),
             state: Mutex::default(),
+            will: Mutex::default(),
+            leaves_will: AtomicBool::new(false),
             shared,
             wake: Notify::new(),
             taken: Notify::new(),
@@ -229,6 +250,14 @@ impl Device {
         if let Some(meter) = self.meter.get() {
             meter.lock().unwrap().set_released(released);
         }
+    }
+
+    pub fn take_will(&self) -> Option<m::Will> {
+        self.will.lock().unwrap().take()
+    }
+
+    pub fn leaves_will(&self) -> bool {
+        self.leaves_will.load(Relaxed)
     }
 
     pub fn limits(&self) -> Option<Arc<Limits>> {
@@ -288,8 +317,17 @@ impl Device {
             return Err(End::Over);
         }
         node.door.leave(&self.newcomer);
+        let will = c.will.and_then(|w| self.keep_will(node, i, w));
         node.arrived(self);
         self.decided.notified().await;
+        if let Some((size, topic)) = will {
+            // Whoever connects again and again would fill the database with them. Now, because its limits are known only now.
+            let (wait, drop) = node.sent(self, size, kind_of(limits::below(&topic)), &topic);
+            if drop {
+                self.leaves_will.store(false, Relaxed);
+            }
+            pause(wait).await;
+        }
         let silence = Duration::from_secs(keepalive as u64) * 3 / 2;
         loop {
             let (first, body) = next(from, &mut buffer, Instant::now() + silence).await?;
@@ -303,6 +341,21 @@ impl Device {
                 return Err(End::Because(0x8D));
             }
         }
+    }
+
+    /// Returns its size and topic. One that can't be is left out, and the device may connect: refused, it might stay away for hours.
+    fn keep_will(&self, node: &Node, i: &Identity, mut will: m::Will) -> Option<(usize, String)> {
+        let size = will.topic.len() + will.payload.len();
+        if !i.owns(&will.topic) || kind_of(limits::below(&will.topic)) == Sent::Firmware || size > LONGEST_WILL {
+            node.count("wills_refused", 1);
+            return None;
+        }
+        node.shorten(&mut will.about);
+        will.payload = Bytes::copy_from_slice(&will.payload); // or it keeps the whole block that it was read into
+        let topic = will.topic.clone();
+        *self.will.lock().unwrap() = Some(will);
+        self.leaves_will.store(true, Relaxed);
+        Some((size, topic))
     }
 
     async fn answers_taken(&self) {
@@ -323,12 +376,7 @@ impl Device {
         let size = body.len();
         if first >> 4 == m::PUBLISH {
             let p = m::read_publish(first & 15, body, i.version)?;
-            let what = match p.topic.strip_prefix(&i.up).unwrap_or_default() {
-                "fw/get" => Sent::Firmware,
-                "health" => Sent::Health,
-                topic if may_send(topic) => Sent::Control,
-                _ => Sent::Other,
-            };
+            let what = kind_of(p.topic.strip_prefix(&i.up).unwrap_or_default());
             let (wait, drop) = node.sent(self, size, what, &p.topic);
             if what == Sent::Firmware && p.qos <= node.max_qos && !p.retain {
                 node.ask(self, p, drop).await;
@@ -353,7 +401,13 @@ impl Device {
                 let (id, filters) = m::read_filters(body, i.version, false)?;
                 self.acknowledge(m::UNSUBACK, id, &vec![0; if i.version == m::V5 { filters.len() } else { 0 }]);
             }
-            m::DISCONNECT => return Err(End::Over),
+            m::DISCONNECT => {
+                // A goodbye, unless it gives another reason than the usual one: MQTT 5 has one just to ask for the will.
+                if i.version != m::V5 || body.first().is_none_or(|&reason| reason == 0) {
+                    self.leaves_will.store(false, Relaxed);
+                }
+                return Err(End::Over);
+            }
             _ => return Err(End::Because(0x82)),
         }
         pause(wait).await;
@@ -367,7 +421,7 @@ impl Device {
         if p.retain && i.version == m::V5 {
             return Err(End::Because(0x9A));
         }
-        if p.topic.starts_with(&i.up) && !p.topic.contains(['+', '#']) {
+        if i.owns(&p.topic) {
             node.store_message(self, p, drop).await;
             return Ok(());
         }

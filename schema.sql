@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS session (
     connected_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS session_node ON session (node_id);
+-- The device's will, since 31 December 2026: what becomes a message when the connection is lost, also if its node is lost with it. Null
+-- without one. `will_always`: also if the device is held then. As above, asked first.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.session'::regclass AND attname = 'will_always' AND NOT attisdropped) THEN
+        ALTER TABLE public.session ADD COLUMN will_topic text, ADD COLUMN will_payload bytea, ADD COLUMN will_content_type text,
+            ADD COLUMN will_is_text boolean, ADD COLUMN will_expires_s bigint, ADD COLUMN will_always boolean;
+    END IF;
+END $$;
 
 -- Devices that may use all their topics. The others may only register, and take
 -- configuration, maintenance and firmware (src/limits.rs).

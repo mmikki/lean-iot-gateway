@@ -89,7 +89,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
 | M11 | Nothing larger than the device's Maximum Packet Size (1,024 bytes by default) is sent. The sender is told `too_large` | Must | Tested | U, C |
 | M12 | Message expiry, content type and payload format are passed on in both directions ([how](messages.md#type-text-and-time)). The forwarder uses them (FWD-13) | Should | Real client, as a forwarder with a broker of its own. Hostile ones: tested | U, C, A |
-| M13 | The will (MQTT-9). The gateway knows when a device is gone, and could store it | Should | Accepted and ignored | C |
+| M13 | The will (MQTT-9) becomes a message when the device is gone without a goodbye ([when, and when not](messages.md#when-a-device-is-gone)) | Should | Real client: killed, stopped, and lost together with its node. Hostile ones: tested | U, C, A |
 | M14 | Retained messages | No | Announced in CONNACK. The forwarder then holds retained QoS 1 messages back, so its rules mustn't ask for retain | |
 | M15 | Stored sessions, and QoS 1 to the device | No | The cloud guide says to expect a reply to each command and send again, and to send none before `stored`. So a queue isn't needed | |
 | M16 | QoS 2, topic aliases, shared subscriptions, moving a device to another server | No | The client never uses them, and never follows a server reference (CONN-11) | |
@@ -159,6 +159,9 @@ with its latest code too ([weekly.yml](../.github/workflows/weekly.yml)), and op
   node. When it is full, a node doesn't read from a device that has sent another message until there is room. The way down stays open. If it
   lasts, the device gets no answer to its keep-alive or its messages, connects again and sends them again. Disconnecting them (0x89) would
   bring thousands back at the worst moment. Besides the buffer, each waiting connection holds at most about one message, 128 KB.
+- **Where the will differs from MQTT** (30 December 2026). A device that is back on a new connection before the gateway has said that it is gone is not gone: its older connection's will isn't stored, though MQTT asks for it. "Offline" could
+  otherwise be the last word about a device that is there. And a will that the gateway can't take never keeps a device out: one for a topic that isn't its own, or of more than 1 KB, is left out and counted. One with a higher QoS than `MAX_QOS`, or
+  retained, is stored like any other, though MQTT asks for a refusal: a refused device might stay away for hours, and services get the message the same way in any case.
 
 ## Questions to decide
 

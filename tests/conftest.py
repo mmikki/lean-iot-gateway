@@ -77,19 +77,21 @@ class Gateway:
 class Raw:
     """A device that sends exactly the bytes a test says."""
 
-    def __init__(self, port, client_id="", version=m.V5, keepalive=60, props=b"", connect=True, dial=None):
+    def __init__(self, port, client_id="", version=m.V5, keepalive=60, props=b"", connect=True, dial=None, will=None):
         self.s = dial() if dial else socket.create_connection(("127.0.0.1", port), 5)
         self.version, self.buffer = version, b""
         if connect:
-            self.s.sendall(self.connect_packet(client_id, version, keepalive, props))
+            self.s.sendall(self.connect_packet(client_id, version, keepalive, props, will))
             kind, _, body = self.read()
             assert kind == m.CONNACK
             self.code = body[1]
 
     @staticmethod
-    def connect_packet(client_id, version=m.V5, keepalive=60, props=b""):
-        return m.packet(m.CONNECT, m.string("MQTT") + bytes([version, 2]) + keepalive.to_bytes(2)
-                        + (m.varint(len(props)) + props if version == m.V5 else b"") + m.string(client_id))
+    def connect_packet(client_id, version=m.V5, keepalive=60, props=b"", will=None):
+        """`will`: what m.will() makes."""
+        flags, last = (will[0], will[1](version)) if will else (0, b"")
+        return m.packet(m.CONNECT, m.string("MQTT") + bytes([version, 2 | flags]) + keepalive.to_bytes(2)
+                        + (m.varint(len(props)) + props if version == m.V5 else b"") + m.string(client_id) + last)
 
     def publish(self, topic, payload, qos=0, packet_id=1, retain=0):
         self.s.sendall(m.packet(m.PUBLISH, m.string(topic) + (packet_id.to_bytes(2) if qos else b"")

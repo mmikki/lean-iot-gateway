@@ -13,6 +13,10 @@ tested with.
 
 ## [Unreleased]
 
+- A device's will is stored as a message when the device is gone without a goodbye,
+  also if its node dies with it. Before, wills were ignored. Services read them in
+  `/inbox`. **Run `create-tables` before you update the nodes.** A CONNECT with a
+  broken will is refused.
 - A message's type, whether it is text, and how long it is good (MQTT 5) are
   passed on, both ways: `content_type`, `text` and `expires_s` in `/inbox`,
   `/messages` and `/publish`. **Run `create-tables` before you update the nodes:**

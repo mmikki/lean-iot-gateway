@@ -54,10 +54,10 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone` or `forwarder`: tests/$1.py, or `held` or `trouble`: tests/health.py
+real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`, `will` or `forwarder`: tests/$1.py, or `held` or `trouble`: tests/health.py
     local script="tests/real_client.py $1" own_nodes= image_of=linux
     case $1 in
-    milestone) script=tests/milestone.py own_nodes=yes ;;
+    milestone | will) script=tests/$1.py own_nodes=yes ;;
     held | trouble) script="tests/health.py $1" own_nodes=yes ;;
     forwarder) script=tests/forwarder.py image_of=forwarder ;;
     esac
@@ -65,7 +65,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
     podman run --rm --network none -e DEMO_DEVICES=1 -v "$pod:/out" "$device-linux" sh -c 'cd /usr/local/lib/demo &&
         sed -i "s/COMMON_NAME, name)/COMMON_NAME, \"name of \" + name)/" factory.py && grep -q "name of" factory.py && python3 factory.py' || return 1
-    local share=; [ "$1" != milestone ] || share=--share=net,ipc,uts,pid        # it stops the database's processes, and the device's
+    local share=; [[ $1 != @(milestone|will) ]] || share=--share=net,ipc,uts,pid        # they stop the database's processes, and the device's
     pod_up --add-host emqx:127.0.0.1 $share || return 1       # the name in the server's certificate
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
     [ $own_nodes ] ||             # or it starts them itself
@@ -77,6 +77,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
             options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
             options "\"--health\"," ""      # only the scenarios about it: a report is one more message to count
             case $SCENARIO in
+            will) options "\"--model\"" "\"--will\", \"d2c/DEMO-0001/status\", \"--model\"" ;;
             clean) options "\"--session-expiry\", \"3600\"" "\"--clean\"" ;;
             held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
             trouble) options "\"--model\"" "\"--health\", \"--modem\", \"/tmp/modem\", \"--io-fail-every\", \"2\", \"--model\""
@@ -148,7 +149,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client forwarder; finish ;;
+    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client will; start real-client forwarder; finish ;;
     firmware) start firmware ;;                                         # beside those after it
     health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
     esac

@@ -17,7 +17,8 @@ from conftest import ACCESS, DB, Gateway, Raw, wait_for
 
 ALL = {"content_type": "application/cbor", "text": True, "expires_s": 3600}
 WRITTEN = b"\1\1\2\0\0\x0e\x10\3" + m.string("application/cbor")
-OLD = "ALTER TABLE message DROP COLUMN content_type, DROP COLUMN is_text, DROP COLUMN expires_s"
+BEFORE_WILLS = "".join(f"ALTER TABLE session DROP COLUMN will_{c};" for c in ("topic", "payload", "content_type", "is_text", "expires_s", "always"))
+BEFORE_PROPERTIES = BEFORE_WILLS + "ALTER TABLE message DROP COLUMN content_type, DROP COLUMN is_text, DROP COLUMN expires_s"
 
 
 def said(message):
@@ -144,7 +145,8 @@ def test_to_a_node_from_before(nodes, db):
         server.shutdown()
 
 
-def test_tables_from_before(nodes, tmp_path):
+@pytest.mark.parametrize("old", [BEFORE_PROPERTIES, BEFORE_WILLS])
+def test_tables_from_before(nodes, tmp_path, old):
     """A node waits for them to be updated, and takes no device meanwhile. Nothing that was stored is lost."""
     admin = psycopg.connect(DB, autocommit=True)
     admin.execute("DROP DATABASE IF EXISTS earlier")
@@ -155,7 +157,7 @@ def test_tables_from_before(nodes, tmp_path):
         subprocess.run(["lean-iot-gateway", "create-tables"], env={**os.environ, "DB": earlier}, check=True, timeout=20)
     create_tables()
     with psycopg.connect(earlier, autocommit=True) as db:
-        db.execute(OLD)
+        db.execute(old)
         db.execute("INSERT INTO message (client_id, topic, payload, received_at) VALUES ('before', 'd2c/before/x', 'x', now())")
         db.execute("INSERT INTO released (client_id) VALUES ('after')")
         env = {**os.environ, "DB": os.environ["NODE_DB"].replace("dbname=postgres", "dbname=earlier"), "MQTT_PORT": "18834", "HTTP_PORT": "18084",

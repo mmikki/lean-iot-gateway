@@ -30,6 +30,15 @@ pub struct Connect {
     pub client_id: String,
     pub keepalive: u16,
     pub max_packet: usize, // the largest packet the client takes; 0: no limit
+    pub will: Option<Will>,
+}
+
+/// What a device wants to be said when it is gone without a goodbye. Its QoS and whether to retain it say how to pass it on over MQTT,
+/// and nobody gets it that way here.
+pub struct Will {
+    pub topic: String,
+    pub about: About,
+    pub payload: Bytes,
 }
 
 /// What MQTT 5 says about a message, as far as it is passed on. The names are those that services and nodes see: docs/messages.md.
@@ -158,7 +167,9 @@ pub fn read_connect(body: Bytes) -> Result<Connect, Error> {
     if name != "MQTT" || (version != V311 && version != V5) {
         return Err(Error::Version);
     }
-    if f.u8()? & 1 != 0 {
+    let flags = f.u8()?;
+    let (will, qos, retain) = (flags & 4 != 0, flags >> 3 & 3, flags & 0x20 != 0);
+    if flags & 1 != 0 || qos == 3 || !will && (qos != 0 || retain) {
         return Err(Malformed);
     }
     let keepalive = f.u16()?;
@@ -177,8 +188,14 @@ pub fn read_connect(body: Bytes) -> Result<Connect, Error> {
             }
         }
     }
-    let client_id = f.string()?; // the will, user name and password after it aren't used
-    Ok(Connect { version, client_id, keepalive, max_packet })
+    let client_id = f.string()?;
+    let will = if will {
+        let about = if version == V5 { read_about(f.properties()?, true)? } else { About::default() };
+        Some(Will { topic: f.string()?, about, payload: f.binary()? })
+    } else {
+        None
+    };
+    Ok(Connect { version, client_id, keepalive, max_packet, will }) // a user name and password after it aren't used
 }
 
 pub fn read_publish(flags: u8, body: Bytes, version: u8) -> Result<Publish, Error> {
@@ -190,13 +207,14 @@ pub fn read_publish(flags: u8, body: Bytes, version: u8) -> Result<Publish, Erro
         3 => return Err(Malformed),
         _ => f.packet_id()?,
     };
-    let about = if version == V5 { read_about(f.properties()?)? } else { About::default() };
+    let about = if version == V5 { read_about(f.properties()?, false)? } else { About::default() };
     Ok(Publish { topic, about, payload: f.0, qos, retain: flags & 1 != 0, packet_id })
 }
 
 /// The three that are passed on, each at most once. The others are read, so that these are found, and dropped. A topic alias (0x23)
-/// isn't one of them: CONNACK allows none.
-fn read_about(mut p: Fields) -> Result<About, Error> {
+/// isn't one of them: CONNACK allows none. A will may ask for a delay (0x18), but never one that outlives the session, and here that
+/// ends with the connection.
+fn read_about(mut p: Fields, will: bool) -> Result<About, Error> {
     let (mut content_type, mut text, mut expires_s) = (None, None, None);
     while !p.0.is_empty() {
         let again = match p.u8()? {
@@ -209,6 +227,7 @@ fn read_about(mut p: Fields) -> Result<About, Error> {
                 .is_some(),
             0x02 => expires_s.replace(p.u32()?).is_some(),
             0x03 => content_type.replace(p.string()?).is_some(),
+            0x18 if will => p.u32().map(|_| false)?,
             0x08 | 0x09 => p.binary().map(|_| false)?,
             0x26 => p.binary().and(p.binary()).map(|_| false)?,
             _ => return Err(Malformed),

@@ -7,7 +7,7 @@ use crate::device::{Device, SHARED};
 use crate::door::Door;
 use crate::https::Connections;
 use crate::limits::{self, Alarm, Limits, Meter, Sent};
-use crate::store::{Raised, Registered, Result, Store, until_done, why};
+use crate::store::{Lost, Raised, Registered, Result, Store, until_done, why};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -53,7 +54,7 @@ enum Fate {
 impl Message {
     /// Not one that every device may send. Its topic is d2c/{serial}/..., which src/device.rs has checked.
     fn needs_release(&self) -> bool {
-        !limits::may_send(self.publish.topic.splitn(3, '/').nth(2).unwrap_or_default())
+        !limits::may_send(limits::below(&self.publish.topic))
     }
 }
 
@@ -87,6 +88,9 @@ struct State {
     arrivals: HashMap<String, Arc<Device>>,
     departures: HashMap<Uuid, String>,
     waiting: VecDeque<Message>,
+    lost: VecDeque<(u64, Lost)>, // devices with a will, and how many messages must be stored before it
+    losing: usize,
+    stored: u64,                                      // messages, since the start, or dropped on purpose
     storing: usize,                                   // taken from `waiting`, not yet stored
     questions: BTreeMap<String, (Bytes, SystemTime)>, // for firmware, by client ID, and when they came. Not yet in the database
     counts: BTreeMap<&'static str, usize>,
@@ -125,7 +129,9 @@ pub struct Node {
     wake_store: Notify,
     wake_questions: Notify,
     wake_directory: Notify,
+    wake_lost: Notify,
     wake_alarms: Notify,
+    reaping: AtomicBool,
 }
 
 /// Since 1970, UTC.
@@ -141,7 +147,7 @@ impl Node {
     pub fn new(store: Store, settings: Settings) -> Node {
         let Settings { url, max_qos, buffer_size, tls, peers, access, door } = settings;
         let http = Client::builder(TokioExecutor::new()).build(peers);
-        let (state, wake_store, wake_questions, wake_directory, wake_alarms) = Default::default();
+        let (state, wake_store, wake_questions, wake_directory, wake_lost, wake_alarms) = Default::default();
         let buffer = Arc::new(Semaphore::new(buffer_size));
         let id = Uuid::new_v4();
         Node {
@@ -161,7 +167,9 @@ impl Node {
             wake_store,
             wake_questions,
             wake_directory,
+            wake_lost,
             wake_alarms,
+            reaping: AtomicBool::new(false),
         }
     }
 
@@ -173,6 +181,7 @@ impl Node {
         tokio::spawn(self.clone().raising());
         tokio::spawn(self.clone().watching());
         tokio::spawn(self.clone().directory());
+        tokio::spawn(self.clone().losing());
         tokio::spawn(self.clone().heartbeat());
         tokio::spawn(self.clone().days());
         Ok(())
@@ -241,7 +250,7 @@ impl Node {
         loop {
             let left = {
                 let s = self.state();
-                s.waiting.len() + s.storing
+                s.waiting.len() + s.storing + s.lost.len() + s.losing
             };
             if left == 0 {
                 break;
@@ -270,13 +279,18 @@ impl Node {
         self.enqueue(device, publish, if drop { Fate::Drop } else { Fate::Store }).await;
     }
 
+    /// The message is worth more than its type.
+    pub fn shorten(&self, about: &mut About) {
+        if about.content_type.as_ref().is_some_and(|t| t.len() > LONGEST_TYPE) {
+            self.count("up_type_dropped", 1);
+            about.content_type = None;
+        }
+    }
+
     async fn enqueue(&self, device: &Arc<Device>, mut publish: Publish, fate: Fate) {
         let at = SystemTime::now();
         publish.payload = Bytes::copy_from_slice(&publish.payload); // or it keeps the whole block that it was read into
-        if publish.about.content_type.as_ref().is_some_and(|t| t.len() > LONGEST_TYPE) {
-            self.count("up_type_dropped", 1); // the message is worth more than its type
-            publish.about.content_type = None;
-        }
+        self.shorten(&mut publish.about);
         let size =
             publish.topic.len() + publish.payload.len() + publish.about.content_type.as_ref().map_or(0, String::len) + OVERHEAD;
         let room = match self.buffer.clone().try_acquire_many_owned(size as u32) {
@@ -330,7 +344,14 @@ impl Node {
                     m.device.puback(m.publish.packet_id, 0); // only now is it safe
                 }
             }
-            self.state().storing = 0;
+            {
+                let mut s = self.state();
+                s.storing = 0;
+                s.stored += batch.len() as u64;
+                if !s.lost.is_empty() {
+                    self.wake_lost.notify_one();
+                }
+            }
             self.count("up_stored", allowed.len());
             self.count("up_held", no.len());
         }
@@ -468,7 +489,13 @@ impl Node {
         }
         if is(s.arrivals.get(d.client_id()), d) {
             s.arrivals.remove(d.client_id());
-        } else if !s.stopping {
+        } else if s.stopping {
+            // We have sent it away. It comes back.
+        } else if d.leaves_will() {
+            let before = s.stored + (s.storing + s.waiting.len()) as u64;
+            s.lost.push_back((before, Lost { client: d.client_id().into(), epoch: d.epoch, at: SystemTime::now() }));
+            self.wake_lost.notify_one();
+        } else {
             s.departures.insert(d.epoch, d.client_id().into());
             self.wake_directory.notify_one();
         }
@@ -488,8 +515,33 @@ impl Node {
         }
     }
 
+    /// Stores the wills of devices that are gone without a goodbye, each after the device's own messages. Apart from the directory: while
+    /// the database takes no message, devices must still get in.
+    async fn losing(self: Arc<Self>) {
+        loop {
+            let batch: Vec<Lost> = {
+                let mut s = self.state();
+                let n = s.lost.iter().take(BATCH).take_while(|(before, _)| *before <= s.stored).count();
+                s.losing = n;
+                s.lost.drain(..n).map(|(_, lost)| lost).collect()
+            };
+            if batch.is_empty() {
+                self.wake_lost.notified().await;
+                continue;
+            }
+            let wills = until_done!("storing wills", self.store.lose(&batch));
+            self.state().losing = 0;
+            self.count_wills(wills);
+        }
+    }
+
+    fn count_wills(&self, [stored, held]: [usize; 2]) {
+        self.count("wills_stored", stored);
+        self.count("wills_held", held);
+    }
+
     async fn register(self: &Arc<Self>, new: HashMap<String, Arc<Device>>) {
-        let epochs: BTreeMap<String, Uuid> = new.iter().map(|(i, d)| (i.clone(), d.epoch)).collect();
+        let epochs: BTreeMap<String, _> = new.iter().map(|(i, d)| (i.clone(), (d.epoch, d.take_will()))).collect();
         let Registered { replaced, blocked, released, kinds } = until_done!("registering", self.store.register(self.id, &epochs));
         for (id, d) in new {
             if blocked.contains(&id) {
@@ -509,7 +561,11 @@ impl Node {
                 let here = s.epochs.contains_key(&d.epoch);
                 if here {
                     s.devices.insert(id, d.clone());
-                } // or it left while we registered it: gone() has it among the departures
+                } else {
+                    // It left while we registered it. Perhaps losing() has looked for its row before there was one.
+                    s.departures.insert(d.epoch, id);
+                    self.wake_directory.notify_one();
+                }
                 here
             };
             if here {
@@ -550,8 +606,14 @@ impl Node {
     async fn heartbeat(self: Arc<Self>) {
         let mut beats = 0;
         loop {
-            match self.beat(beats).await {
-                Ok(()) => beats += 1,
+            match self.beat().await {
+                Ok(()) => {
+                    beats += 1;
+                    // Just after the database was away, every node looks dead: give them time before removing any.
+                    if beats > 5 && !self.reaping.swap(true, Relaxed) {
+                        tokio::spawn(self.clone().reap()); // with many wills it takes longer than a heartbeat may
+                    }
+                }
                 Err(e) => {
                     beats = 0;
                     eprintln!("heartbeat: {}", why(&*e));
@@ -561,9 +623,16 @@ impl Node {
         }
     }
 
-    async fn beat(&self, beats: usize) -> Result<()> {
-        // Just after the database was away, every node looks dead: give them time before removing any.
-        if !self.store.beat(self.id, beats >= 5).await? {
+    async fn reap(self: Arc<Self>) {
+        match self.store.reap().await {
+            Ok(wills) => self.count_wills(wills),
+            Err(e) => eprintln!("removing dead nodes: {}", why(&*e)),
+        }
+        self.reaping.store(false, Relaxed);
+    }
+
+    async fn beat(&self) -> Result<()> {
+        if !self.store.beat(self.id).await? {
             eprintln!("the others gave this node up: its devices must connect again");
             let joined = self.store.join(self.id, &self.url).await;
             self.close_all(0x8B);
@@ -640,7 +709,7 @@ impl Node {
             let s = self.state();
             messages.iter().map(|m| s.devices.get(&m.client).filter(|d| !d.closed()).cloned()).collect()
         };
-        let needs_release = |m: &Down| !limits::may_receive(m.topic.splitn(3, '/').nth(2).unwrap_or_default());
+        let needs_release = |m: &Down| !limits::may_receive(limits::below(&m.topic));
         let doubtful: Vec<&str> = messages
             .iter()
             .zip(&targets)
@@ -700,6 +769,7 @@ impl Node {
         let mut stats = json!({
             "unfinished": unfinished, "unfinished_closed": closed, "handshakes_refused": refused,
             "node": self.id, "devices": s.devices.len(), "sockets": s.sockets.len(), "waiting": s.waiting.len() + s.storing,
+            "wills_waiting": s.lost.len() + s.losing,
             "http_connections": self.connections.open(),
             "waiting_bytes": self.buffer_size - self.buffer.available_permits(),
             "down_waiting_bytes": SHARED - self.down.available_permits(),

@@ -54,6 +54,29 @@ MQTT 5 lets the sender say three things about a message. The gateway passes them
 - **On the way down, the time counts from when the device gets it.** The gateway keeps no message for an absent device. But one can be on its way for minutes if the connection stands still, and then it still says `60`. So if a command must not come late, put the time itself in it.
 - **What else MQTT 5 can say,** such as user properties, is dropped.
 
+## When a device is gone
+
+A device can leave a will when it connects: a message that the gateway stores for it once it is gone without a goodbye. With lean-c-iot-client the application sets it (`iotc_will_t`). It comes to you as any other message on its topic, such as
+`d2c/{serial}/status` with `offline`, after the last message that the gateway got from the device. **Nothing marks it as a will,** so the content must say it.
+
+| What happens | The will |
+|---|---|
+| The connection breaks | Stored at once |
+| The device falls silent | Stored after 1.5 times its keep-alive, so after 30 minutes at most |
+| Its node dies, and it doesn't come back | Stored by another node, after about half a minute |
+| It says goodbye, as the client does when it is stopped | Not stored |
+| It is back on a new connection before that | Not stored: it isn't gone |
+| Its node is stopped on purpose | Not stored: the node sends its devices away, and they come back |
+| It is held or shut out | Only stored on [a topic that a held device may use](compatibility.md#what-a-device-may-do), such as `health` |
+
+- **A later `register` means that it is back.** Every device sends one after it connects.
+- **No will is no proof that the device is there.** It may have set none, or its node was stopped and it never came back. Ask when you need to know: `GET /clients/{client}` says `"node": null` for a device that isn't connected.
+- **With its topic it may have 1 KB,** and it can only be on the device's own topics. Another one is left out and counted (`wills_refused`), and the device connects all the same.
+- **It counts for [the device's limits](limits.md)** each time it connects.
+- **Its type, whether it is text and its time** are passed on as for every message. The time counts from `at`, when the gateway noticed.
+
+`/stats` has `wills_stored`, `wills_held` for those of held devices that weren't stored, and `wills_waiting` for those that wait for the database.
+
 ## Which messages you get
 
 **Each right reads the answers to what it sends,** and nothing else. A token with several rights gets all of theirs.

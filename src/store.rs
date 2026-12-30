@@ -1,8 +1,8 @@
 //! PostgreSQL: the messages, and the directory of who is connected where.
 //! The tables are in schema.sql.
 
-use crate::codec::About;
-use crate::limits::{Alarm, Limits};
+use crate::codec::{About, Will};
+use crate::limits::{self, Alarm, Limits};
 use crate::node::Message;
 use bytes::Bytes;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 const NODE_DEAD_S: f64 = 6.0;
 const NODE_REAPED_S: f64 = 30.0;
+const NODE_FORGOTTEN_S: f64 = 60.0; // also without its devices' wills, if they can't be stored
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -86,6 +87,28 @@ pub struct Raised {
     pub kind: String,
     pub topic: String,
     pub alarm: Alarm,
+}
+
+/// A device with a will that is gone without a goodbye, and when.
+pub struct Lost {
+    pub client: String,
+    pub epoch: Uuid,
+    pub at: SystemTime,
+}
+
+/// The wills in `mine` become messages, except those of held devices that they couldn't send themselves. Returns how many did, and how
+/// many didn't. The rows must be locked in `mine`: a device that is back just now has made them its new connection's.
+const WILLS: &str = "sent AS (INSERT INTO message (client_id, topic, payload, received_at, content_type, is_text, expires_s)
+        SELECT client_id, will_topic, will_payload, at, will_content_type, will_is_text, will_expires_s FROM mine
+        WHERE will_topic IS NOT NULL AND (will_always OR EXISTS (SELECT 1 FROM released WHERE released.client_id = mine.client_id)) RETURNING 1)
+    SELECT (SELECT count(*) FROM sent), (SELECT count(*) FROM mine WHERE will_topic IS NOT NULL)";
+/// Before it. The messages first, or whoever connects would wait with us for a row, if somebody holds them up. And without sorting, the
+/// database would compare each lost device with each connected one: 1,000 of 100,000 took 18 s.
+const BEFORE_WILLS: &str = "LOCK TABLE message IN ROW EXCLUSIVE MODE; SET LOCAL enable_sort = on";
+
+fn wills(rows: &[Row]) -> [usize; 2] {
+    let n = |i| rows.first().map_or(0, |r| r.get::<_, i64>(i) as usize);
+    [n(0), n(1) - n(0)]
 }
 
 /// No two decisions about one device at the same time: a release must see the alarm that a node is just raising.
@@ -205,7 +228,7 @@ impl Store {
     /// Whether this user owns them. An error if they are missing, or older than this program: then no message could be stored.
     async fn looks_at_the_tables(&self) -> Result<bool> {
         let sql = "SELECT pg_has_role(relowner, 'USAGE'), EXISTS (SELECT 1 FROM pg_attribute
-                WHERE attrelid = 'message'::regclass AND attname = 'expires_s' AND NOT attisdropped)
+                WHERE attrelid = 'session'::regclass AND attname = 'will_always' AND NOT attisdropped)
             FROM pg_class WHERE oid = 'decision'::regclass";
         let row = once!(self, |c| c.query_one(sql, &[]).await?)?;
         if row.get(1) { Ok(row.get(0)) } else { Err("its tables are from an older version".into()) }
@@ -363,7 +386,7 @@ impl Store {
     }
 
     /// Makes the node the owner of these clients.
-    pub async fn register(&self, node: Uuid, new: &BTreeMap<String, Uuid>) -> Result<Registered> {
+    pub async fn register(&self, node: Uuid, new: &BTreeMap<String, (Uuid, Option<Will>)>) -> Result<Registered> {
         let all: Vec<&str> = new.keys().map(String::as_str).collect(); // sorted: one lock order for all nodes
         transaction!(self, |t| {
             let rows = query(&t, "SELECT client_id FROM blocked WHERE client_id = ANY($1)", &[&all]).await?;
@@ -372,18 +395,29 @@ impl Store {
             let released = rows.iter().map(|r| r.get(0)).collect();
             let rows = query(&t, "SELECT client_id, kind FROM device_kind WHERE client_id = ANY($1)", &[&all]).await?;
             let kinds = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
-            let (ids, epochs): (Vec<&str>, Vec<Uuid>) =
-                new.iter().filter(|(i, _)| !blocked.contains(*i)).map(|(i, e)| (i.as_str(), *e)).unzip();
+            let allowed: Vec<_> = new.iter().filter(|(i, _)| !blocked.contains(*i)).collect();
+            let (ids, epochs): (Vec<&str>, Vec<Uuid>) = allowed.iter().map(|(i, (e, _))| (i.as_str(), *e)).unzip();
+            let wills: Vec<Option<&Will>> = allowed.iter().map(|(_, (_, will))| will.as_ref()).collect();
+            let topics: Vec<Option<&str>> = wills.iter().map(|w| w.map(|w| w.topic.as_str())).collect();
+            let payloads: Vec<Option<&[u8]>> = wills.iter().map(|w| w.map(|w| &w.payload[..])).collect();
+            let types: Vec<Option<&str>> = wills.iter().map(|w| w.and_then(|w| w.about.content_type.as_deref())).collect();
+            let texts: Vec<Option<bool>> = wills.iter().map(|w| w.and_then(|w| w.about.text.then_some(true))).collect();
+            let expire: Vec<Option<i64>> = wills.iter().map(|w| w.and_then(|w| w.about.expires_s.map(i64::from))).collect();
+            let always: Vec<Option<bool>> = wills.iter().map(|w| w.map(|w| limits::may_send(limits::below(&w.topic)))).collect();
             let old = query(
                 &t,
                 "WITH done AS (
-                    INSERT INTO session (client_id, node_id, epoch)
-                    SELECT i, $1, e FROM unnest($2::text[], $3::uuid[]) WITH ORDINALITY AS u(i, e, n) ORDER BY n
+                    INSERT INTO session (client_id, node_id, epoch,
+                        will_topic, will_payload, will_content_type, will_is_text, will_expires_s, will_always)
+                    SELECT i, $1, e, t, p, c, x, s, a FROM unnest($2::text[], $3::uuid[], $4::text[], $5::bytea[], $6::text[], $7::bool[],
+                        $8::bigint[], $9::bool[]) WITH ORDINALITY AS u(i, e, t, p, c, x, s, a, n) ORDER BY n
                     ON CONFLICT (client_id) DO UPDATE
-                    SET node_id = excluded.node_id, epoch = excluded.epoch, connected_at = now()
+                    SET node_id = excluded.node_id, epoch = excluded.epoch, connected_at = now(), will_topic = excluded.will_topic,
+                        will_payload = excluded.will_payload, will_content_type = excluded.will_content_type,
+                        will_is_text = excluded.will_is_text, will_expires_s = excluded.will_expires_s, will_always = excluded.will_always
                     RETURNING old.node_id AS node_id, old.epoch AS epoch)
                 SELECT node.url, done.epoch FROM done JOIN node USING (node_id)",
-                &[&node, &ids, &epochs],
+                &[&node, &ids, &epochs, &topics, &payloads, &types, &texts, &expire, &always],
             )
             .await?;
             Registered { replaced: old.iter().map(|r| (r.get(0), r.get(1))).collect(), blocked, released, kinds }
@@ -404,6 +438,23 @@ impl Store {
         })
     }
 
+    /// As unregister(), and the wills become messages, in one step: each once or, if the device is back, not at all.
+    pub async fn lose(&self, lost: &[Lost]) -> Result<[usize; 2]> {
+        let (epochs, ids): (Vec<Uuid>, Vec<&str>) = lost.iter().map(|l| (l.epoch, l.client.as_str())).unzip();
+        let at: Vec<SystemTime> = lost.iter().map(|l| l.at).collect();
+        let sql = format!(
+            "WITH mine AS MATERIALIZED (
+                SELECT session.*, at FROM session JOIN unnest($1::text[], $2::uuid[], $3::timestamptz[]) AS u(i, e, at)
+                    ON client_id = i AND epoch = e ORDER BY client_id FOR UPDATE OF session),
+            gone AS (DELETE FROM session USING mine WHERE session.client_id = mine.client_id),
+            {WILLS}"
+        );
+        transaction!(self, |t| {
+            t.batch_execute(BEFORE_WILLS).await?;
+            wills(&query(&t, &sql, &[&ids, &epochs, &at]).await?)
+        })
+    }
+
     pub async fn owners(&self, clients: &[&str]) -> Result<HashMap<String, String>> {
         let sql = "SELECT client_id, url FROM session JOIN node USING (node_id)
             WHERE client_id = ANY($1) AND seen_at > now() - make_interval(secs => $2)";
@@ -420,12 +471,38 @@ impl Store {
     }
 
     /// False if the others have given this node up.
-    pub async fn beat(&self, node: Uuid, reap: bool) -> Result<bool> {
-        let alive = self.execute("UPDATE node SET seen_at = now() WHERE node_id = $1", &[&node]).await? == 1;
-        if reap {
-            self.execute("DELETE FROM node WHERE seen_at < now() - make_interval(secs => $1)", &[&NODE_REAPED_S]).await?;
+    pub async fn beat(&self, node: Uuid) -> Result<bool> {
+        Ok(self.execute("UPDATE node SET seen_at = now() WHERE node_id = $1", &[&node]).await? == 1)
+    }
+
+    /// Removes the nodes that have been silent for long, with their devices' rows.
+    pub async fn reap(&self) -> Result<[usize; 2]> {
+        let old = "SELECT 1 FROM node WHERE seen_at < now() - make_interval(secs => $1) LIMIT 1";
+        if once!(self, |c| c.query(&c.prepare_cached(old).await?, &[&NODE_REAPED_S]).await?)?.is_empty() {
+            return Ok([0, 0]);
         }
-        Ok(alive)
+        let done = self.reap_with_wills().await;
+        if done.is_err() {
+            // Without the wills then, or its devices would seem to be there for ever.
+            self.execute("DELETE FROM node WHERE seen_at < now() - make_interval(secs => $1)", &[&NODE_FORGOTTEN_S]).await?;
+        }
+        done
+    }
+
+    /// Of the devices that aren't back.
+    async fn reap_with_wills(&self) -> Result<[usize; 2]> {
+        let sql = format!(
+            "WITH dead AS MATERIALIZED (
+                SELECT node_id FROM node WHERE seen_at < now() - make_interval(secs => $1) FOR UPDATE SKIP LOCKED),
+            mine AS MATERIALIZED (
+                SELECT session.*, now() AS at FROM session JOIN dead USING (node_id) ORDER BY client_id FOR UPDATE OF session),
+            gone AS (DELETE FROM node USING dead WHERE node.node_id = dead.node_id),
+            {WILLS}"
+        );
+        transaction!(self, |t| {
+            t.batch_execute(BEFORE_WILLS).await?;
+            wills(&query(&t, &sql, &[&NODE_REAPED_S]).await?)
+        })
     }
 
     /// With the record of who decided it, or not at all. False for each that can't be released: an alarm is open.

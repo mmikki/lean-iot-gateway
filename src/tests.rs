@@ -25,7 +25,16 @@ fn packets() {
         let body = Bytes::from(data.clone());
         let got = match x["kind"].as_str().unwrap() {
             "connect" => read_connect(body)
-                .map(|c| json!({"version": c.version, "client_id": c.client_id, "keepalive": c.keepalive, "max_packet": c.max_packet})),
+                .map(|c| {
+                    let mut x = json!({"version": c.version, "client_id": c.client_id, "keepalive": c.keepalive, "max_packet": c.max_packet});
+                    if let Some(w) = c.will {
+                        x["will"] = json!({"topic": w.topic, "payload": spaced(&w.payload)});
+                        if !w.about.is_nothing() {
+                            x["will"]["about"] = json!(w.about);
+                        }
+                    }
+                    x
+                }),
             "publish" => read_publish(x["flags"].as_u64().unwrap() as u8, body, version).map(|p| {
                 let mut x = json!({"topic": p.topic, "payload": spaced(&p.payload), "qos": p.qos, "packet_id": p.packet_id, "retain": p.retain});
                 if !p.about.is_nothing() {
@@ -407,7 +416,8 @@ fn identity() {
 /// Changes good packets at random; it isn't guided by coverage.
 #[test]
 fn random_input() {
-    let good: [&[u8]; 5] = [
+    let good: [&[u8]; 6] = [
+        b"\x10\x21\0\x04MQTT\x05\x0e\0\x3c\0\0\x03dev\x07\x18\0\0\0\x05\x01\x01\0\x03a/b\0\x02xy",
         b"\x10\x10\0\x04MQTT\x05\x02\0\x3c\0\0\x03dev",
         b"\x10\x1a\0\x04MQTT\x05\x02\0\x3c\x0a\x27\0\0\0\x64\x26\0\0\0\0\0\x03dev",
         b"\x32\x0a\0\x03a/b\0\x07\0xy",
