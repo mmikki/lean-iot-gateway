@@ -52,6 +52,13 @@ The nodes delete older days by themselves, within an hour. They can't change the
 | `HTTP_CERT`, `HTTP_KEY` | Services and other nodes, port `HTTP_PORT`. Another key than the devices' | A CA for your own computers |
 | `HTTP_CA` | To check the other nodes | That same CA, and no public one |
 
+**Keep what devices must read small.** `TLS_CERT` holds the server's certificate and the CAs between it and the root, not the root itself:
+
+- **Over 2 KB,** the gateway sends them in two pieces or more. TLS allows that, but some older libraries can't join them, such as
+  Mbed TLS before 3.6.3. lean-c-iot-client can.
+- **Over 4 KB,** a device built with small TLS records (`IOTC_TLS_SMALL_RECORDS`) can't connect. The same goes for the names of
+  the CAs in `TLS_CLIENT_CA`, which the gateway sends to every device: at about 100 bytes each, there is room for 40.
+
 ## 3. The tokens
 
 One for each service, and one that the nodes share. Make it where it will be used, and give the gateway only its hash:
