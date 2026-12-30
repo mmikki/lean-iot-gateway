@@ -4,7 +4,8 @@ real_client.py limits     it is held, released, commanded, held again and shut o
 real_client.py outage     the database takes nothing for a minute
 real_client.py clean      as outage, but it asks for no kept session
 real_client.py full       as outage, while another device has filled the gateway's buffer
-real_client.py crazy      it sends more than its kind may, is held, repaired and released"""
+real_client.py crazy      it sends more than its kind may, is held, repaired and released
+real_client.py records    built with a buffer of 4 KB for what it gets, it is sent much at once"""
 
 import base64
 import json
@@ -255,5 +256,19 @@ def crazy():
     check(set(results()) == {1} and get("/alarms") == [], "it was never refused, and there is no new alarm")
 
 
+def records():
+    released()
+    commands = [{"client": SERIAL, "topic": "cmd", "payload": json.dumps({"do": "ping", "id": next(ids), "x": "y" * 700})} for _ in range(20)]
+    with urllib.request.urlopen(urllib.request.Request(f"{API}/publish", json.dumps(commands).encode(), TOKEN), timeout=5) as r:
+        check(json.load(r) == ["sent"] * 20, "20 commands of 700 bytes are sent at once")
+    device_says("reply")                                # to some: it has room for a few answers only
+    time.sleep(3)
+    last = next(ids)
+    check(publish("cmd", {"do": "ping", "id": last}) == "sent", "and one more")
+    while json.loads(device_says("reply"))["id"] != last:
+        pass
+    check(not events("conn.failed") and len(events("mqtt.connect_sent")) == 1, "it answers, on the same connection as in the beginning")
+
+
 req = json.loads(device_says("register"))["req"]
-{"limits": limits, "outage": outage, "clean": clean, "full": full, "crazy": crazy}[sys.argv[1]]()
+{"limits": limits, "outage": outage, "clean": clean, "full": full, "crazy": crazy, "records": records}[sys.argv[1]]()

@@ -19,6 +19,11 @@ use tokio::time::{Instant, sleep_until};
 use tokio_rustls::TlsAcceptor;
 use x509_parser::oid_registry::OID_X509_SERIALNUMBER;
 
+/// The most data in one TLS record to a device. One that is built to save memory asks for this much (`max_fragment_length`), and
+/// has room for 4 KB. rustls neither follows the request nor shows it, so every device gets such records.
+const RECORD: usize = 2048;
+const RECORD_HEADER: usize = 5; // rustls counts it too
+
 /// The server's certificate and key, read from files again on SIGHUP.
 #[derive(Debug)]
 pub struct Certificate {
@@ -140,6 +145,7 @@ pub fn acceptor(certificate: Arc<Certificate>, client_ca: &str) -> Result<TlsAcc
         .with_cert_resolver(certificate);
     config.send_tls13_tickets = 0; // lean-c-iot-client doesn't resume sessions
     config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.max_fragment_size = Some(RECORD + RECORD_HEADER);
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 

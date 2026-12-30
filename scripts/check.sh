@@ -60,6 +60,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     milestone | will) script=tests/$1.py own_nodes=yes ;;
     held | trouble) script="tests/health.py $1" own_nodes=yes ;;
     forwarder) script=tests/forwarder.py image_of=forwarder ;;
+    records) image_of=records ;;
     esac
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
@@ -96,12 +97,15 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
 client-image() {  # client-image NAME: one of those that lean-iot-cloud-demo makes of the client
     podman build -q --target "$1" --build-arg "LEAN_REF=$client" -t "$device-$1" ../lean-iot-cloud-demo/device
 }
-client-images() { # its Linux application, and its simulated modem and schemas
+client-images() { # its Linux application, two other builds of it, and its simulated modem and schemas
+    local v
     rm -rf build/client; mkdir build/client
     client-image linux && client-image source &&
         podman run --rm "$device-source" tar -C /src -c tests/system/modem.py api/schemas | tar -x -C build/client --strip-components=2 &&
         cp tests/modem_trouble.py build/client/ &&
-        podman build -q --build-arg "SOURCE=$device-source" --build-arg "LINUX=$device-linux" -t "$device-forwarder" -f tests/forwarder.Containerfile tests || return 1
+        for v in forwarder records; do
+            podman build -q --build-arg "SOURCE=$device-source" --build-arg "LINUX=$device-linux" -t "$device-$v" -f "tests/$v.Containerfile" tests || return 1
+        done || return 1
     printf 'listener 1884 127.0.0.1\nallow_anonymous true\n' > build/client/mosquitto.conf
     printf '%s\n' '{"v": 1, "local": {"broker": "127.0.0.1:1884", "session_expiry_s": 3600}, "memory": {"window": 16}, "fwd": {"rules": [' \
         '{"name": "telemetry", "dir": "up", "from": "sensors/+/data", "to": "telemetry/{2}"},' \
@@ -149,7 +153,7 @@ for s; do
     unit) start unit; finish ;;
     component) finish; for f in ${FILES:-tests/test_*.py}; do start component "$(basename "$f" .py)"; done; finish ;;
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
-    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client will; start real-client forwarder; finish ;;
+    real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client will; start real-client forwarder; start real-client records; finish ;;
     firmware) start firmware ;;                                         # beside those after it
     health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
     esac

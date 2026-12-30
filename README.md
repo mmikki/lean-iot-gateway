@@ -51,7 +51,7 @@ minutes, more the first time.
 | `unit` | The parsers and the small rules alone: known packets, random input, and how much a device may send |
 | `component` | Real gateways and a real PostgreSQL, tested from outside, in Python ([tests/](tests/)) |
 | `vulnerabilities` | Known faults in the packages and the image |
-| `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in, crazy and repaired. And as a forwarder for the programs of a Linux device. And its will, when it is killed. Not for each pull request on GitHub, but [every week](.github/workflows/weekly.yml), also with the client's latest code. It builds its device from lean-iot-cloud-demo's files, which must be beside this repository |
+| `real-client` | The real lean-c-iot-client over mutual TLS, also its whole life on two nodes: held, released, a node killed, the database gone, shut out, let in, crazy and repaired. And as a forwarder for the programs of a Linux device. And its will, when it is killed. And its build with a small buffer for TLS. Not for each pull request on GitHub, but [every week](.github/workflows/weekly.yml), also with the client's latest code. It builds its device from lean-iot-cloud-demo's files, which must be beside this repository |
 | `health` | [The health reports](docs/health.md) of the real client, from a held device and from one in trouble, to whoever monitors. About six minutes. On GitHub every week, too |
 | `firmware` | [New software](docs/firmware.md) for lean-c-iot-client's reference firmware, read through the gateway by an emulated board, once while it is held. About a minute. On GitHub every week, too |
 

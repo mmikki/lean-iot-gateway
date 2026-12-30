@@ -13,6 +13,11 @@ tested with.
 
 ## [Unreleased]
 
+- Devices get TLS records of at most 2 KB, so a client built with small records
+  (`IOTC_TLS_SMALL_RECORDS`) can be used. Before, it lost its connection when more
+  than 4 KB was sent to it at once. If the server's certificates take more than
+  2 KB, they are now sent in pieces, which some older TLS libraries can't join:
+  [docs/running.md](docs/running.md#2-the-certificates).
 - A device's will is stored as a message when the device is gone without a goodbye,
   also if its node dies with it. Before, wills were ignored. Services read them in
   `/inbox`. **Run `create-tables` before you update the nodes.** A CONNECT with a

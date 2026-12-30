@@ -48,14 +48,14 @@ report, answered a command, and backed off as it should when it was blocked and 
 
 | | The client needs | Need | Today | Test |
 |---|---|---|---|---|
-| T1 | TLS 1.2 and 1.3, ECDHE with AES-GCM (TLS-2, 3, 6) | Must | Real client with 1.3. 1.2: tested, but not with the real client | C, A |
+| T1 | TLS 1.2 and 1.3, ECDHE with AES-GCM (TLS-2, 3, 6) | Must | Real client: 1.3 in its usual build, 1.2 in the one with small records | C, A |
 | T2 | A client certificate is required, and its chain checked against the manufacturers' CAs, several at once | Must | Tested, with three makers' CAs at once | C |
 | T3 | **The identity is the subject's `serialNumber`:** 1 to 64 characters of `A-Z a-z 0-9 . _ : -`. Refuse a certificate with none or more than one (REG-2) | Must | Real client, with a common name that differs. Refused with an alert (`access_denied`) | U, C, A |
 | T4 | Device certificates as IEEE 802.1AR allows (ID-5, 7): keys P-256, P-384 and RSA-2048, no expiry (`99991231235959Z`), a hardware module name in `subjectAltName`, no extended key usage | Must | Tested: each kind of key, signed by each kind of CA, with TLS 1.2 and 1.3. Real client: P-256 only | C |
 | T5 | Intermediate CA certificates sent by the device are used (ID-6). Without them, or if another device signed the certificate, it is refused | Must | Tested, with up to two. The client itself doesn't yet promise to send them | C |
 | T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits minutes, not seconds: 5 to 10 at first, and longer each time (CONN-10) | Must | Real client. Only alerts that the client takes for a refusal: tested, for ten kinds of bad certificate chain | C, A |
 | T7 | A new server certificate and key without ending connections. The client doesn't check revocation, so they should live for weeks (TLS-11) | Must | Tested | C |
-| T8 | Small TLS records, if the client was built to ask for them (TLS-9, off by default, TLS 1.2) | Should | Never tried. As far as we know rustls ignores the request, but can be set to small records for all | C, A |
+| T8 | Small TLS records, if the client was built to ask for them (TLS-9, off by default, TLS 1.2) | Should | Every device gets records of at most 2 KB, whether it asks or not. Real client, built so: 14 KB sent at once. The records' lengths: tested, with 1.2 and 1.3. [The certificates must be small too](running.md#2-the-certificates) | C, A |
 | T9 | A device that asks for an ALPN name on port 443 gets a connection (CONN-7) | Should | Never tried | C |
 | T10 | TLS session resumption | No | The client doesn't resume (TLS-10) | |
 
