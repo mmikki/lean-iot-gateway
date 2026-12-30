@@ -39,3 +39,9 @@ def packet(kind: int, body: bytes = b"", flags: int = 0) -> bytes:
 
 def write_publish(topic: str, payload: bytes, version: int) -> bytes:
     return packet(PUBLISH, string(topic) + (b"\0" if version == V5 else b"") + payload)
+
+
+def will(topic: str, payload: bytes = b"offline", qos: int = 1, retain: int = 0, props: bytes = b""):
+    """For a CONNECT: its flags, and what comes after the client ID."""
+    said = string(topic) + len(payload).to_bytes(2) + payload
+    return 4 | qos << 3 | retain << 5, lambda version: (varint(len(props)) + props if version == V5 else b"") + said
