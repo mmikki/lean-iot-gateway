@@ -1,9 +1,8 @@
 //! PostgreSQL: the messages, and the directory of who is connected where.
 //! The tables are in schema.sql.
 
-use crate::access::Right;
 use crate::codec::{About, Will};
-use crate::limits::{self, Alarm, Limits, Share, Shares};
+use crate::limits::{self, Alarm, Limits, Share, Shares, What};
 use crate::node::Message;
 use bytes::Bytes;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
@@ -229,7 +228,7 @@ impl Store {
 
     /// Whether this user owns them. An error if they are missing, or older than this program: then no message could be stored.
     async fn looks_at_the_tables(&self) -> Result<bool> {
-        let sql = "SELECT pg_has_role(relowner, 'USAGE'), to_regclass('sending_limit') IS NOT NULL
+        let sql = "SELECT pg_has_role(relowner, 'USAGE'), to_regclass('configure_limit') IS NOT NULL
             FROM pg_class WHERE oid = 'decision'::regclass"; // the newest of them: they are made in one step
         let row = once!(self, |c| c.query_one(sql, &[]).await?)?;
         if row.get(1) { Ok(row.get(0)) } else { Err("its tables are from an older version".into()) }
@@ -567,11 +566,19 @@ impl Store {
     }
 
     pub async fn shares(&self) -> Result<Shares> {
-        let sql = "SELECT service, what, one_at_once, one_every_s, all_at_once, all_every_s FROM sending_limit";
+        let sql = "SELECT service, what, one_at_once, one_every_s, all_at_once, all_every_s FROM sending_limit
+            UNION ALL SELECT service, 'change', one_at_once, one_every_s, all_at_once, all_every_s FROM configure_limit
+            UNION ALL SELECT service, 'configuration', any_at_once, any_every_s, 'Infinity', 1 FROM configure_limit";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[]).await?)?;
         let share = |r: &Row, i| Share { at_once: r.get(i), every_s: r.get(i + 1) };
-        let right = |what: &str| if what == "command" { Right::Command } else { Right::Maintain };
-        Ok(rows.iter().map(|r| ((r.get(0), right(r.get(1))), [share(r, 2), share(r, 4)])).collect())
+        let what = |r: &Row| match r.get(1) {
+            "command" => Some(What::Command),
+            "maintain" => Some(What::Order),
+            "change" => Some(What::Change),
+            "configuration" => Some(What::Configuration),
+            _ => None, // from a newer version, while the nodes are updated: no number of ours
+        };
+        Ok(rows.iter().filter_map(|r| Some(((r.get(0), what(r)?), [share(r, 2), share(r, 4)]))).collect())
     }
 
     /// False if there is no such kind. Recorded, as it may allow a device more.

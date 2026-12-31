@@ -1,4 +1,5 @@
-"""How much a service may send to the devices: docs/limits.md. The tokens `command` and `maintain` have the numbers that everybody gets."""
+"""How much a service may send to the devices: docs/limits.md. The tokens `command`, `maintain` and `configure` have the numbers that everybody
+gets."""
 
 import json
 import time
@@ -12,10 +13,17 @@ from crazy import post
 
 MANY = 1e9
 COLUMNS = "one_at_once, one_every_s, all_at_once, all_every_s"
+SIX = COLUMNS + ", any_at_once, any_every_s"
 
 
 def order(node, *messages, token="command", topic="cmd", **more):
     body = [{"client": c, "topic": topic, "payload": "x", **more} for c in messages]
+    return node.call("POST", "/publish", json.dumps(body).encode(), token)
+
+
+def change(node, clients, payloads, token="configure", topic="cfg/change"):
+    """Each payload to each device."""
+    body = [{"client": c, "topic": topic, "payload": str(x)} for x in payloads for c in clients]
     return node.call("POST", "/publish", json.dumps(body).encode(), token)
 
 
@@ -42,16 +50,22 @@ def alarm_about(node, service):
 
 @pytest.fixture
 def numbers(nodes, db):
-    """numbers(service, what, ...): numbers of its own, for this test."""
+    """numbers(service, what, ...): numbers of its own, for this test. For `configure` there are six."""
     made = []
 
-    def give(service, what, *four):
-        db.execute(f"INSERT INTO sending_limit (service, what, {COLUMNS}) VALUES (%s, %s, %s, %s, %s, %s)", (service, what, *four))
+    def give(service, what, *its):
+        if what == "configure":
+            db.execute(f"INSERT INTO configure_limit (service, {SIX}) VALUES (%s, %s, %s, %s, %s, %s, %s)", (service, *its))
+        else:
+            db.execute(f"INSERT INTO sending_limit (service, what, {COLUMNS}) VALUES (%s, %s, %s, %s, %s, %s)", (service, what, *its))
         made.append((service, what))
         time.sleep(2.3)                 # the nodes read them every 2 s
     yield give
-    for row in made:
-        db.execute("DELETE FROM sending_limit WHERE service = %s AND what = %s", row)
+    for service, what in made:
+        if what == "configure":
+            db.execute("DELETE FROM configure_limit WHERE service = %s", (service,))
+        else:
+            db.execute("DELETE FROM sending_limit WHERE service = %s AND what = %s", (service, what))
     time.sleep(2.3)
 
 
@@ -90,7 +104,7 @@ def test_what_isnt_a_command_or_an_order_has_no_limit(nodes, name):
     """And what makes safer has none: the brake works, whatever was sent before."""
     d = Raw(nodes[0].mqtt, name)
     assert "too_many" in order(nodes[0], *[name] * 20)
-    for topic, right in (("cfg/change", "configure"), ("register/ack", "register"), ("fw/1/A/0", "firmware")):
+    for topic, right in (("register/ack", "register"), ("fw/1/A/0", "firmware")):
         assert order(nodes[1], *[name] * 1000, token=right, topic=topic) == ["sent"] * 1000
         while d.read()[2][2:].startswith(f"c2d/{name}/cmd".encode()):
             pass
@@ -231,3 +245,95 @@ def test_a_node_that_doesnt_say_for_whom(nodes, name):
 def test_a_number_that_means_nothing(nodes, db, row):
     with pytest.raises(Exception, match="violates (check|unique) constraint"):
         db.execute(f"INSERT INTO sending_limit (service, what, {COLUMNS}) VALUES {row}")
+
+
+# What needs the right `configure`
+
+def test_one_device_gets_so_many_changes(fresh, name, db):
+    """Also a held one, on whichever node it is asked for, and it doesn't help to connect again. Another device isn't touched."""
+    nodes = fresh
+    db.execute("DELETE FROM released WHERE client_id = %s", (name + "a",))
+    a, b = Raw(nodes[0].mqtt, name + "a"), Raw(nodes[1].mqtt, name + "b")
+    start = time.monotonic()
+    assert change(nodes[0], [name + "a"], range(60)) == ["sent"] * 60 and arrived(a) == 60
+    a = Raw(nodes[0].mqtt, name + "a")
+    got = change(nodes[1], [name + "a"], range(60, 110))
+    assert got == ["sent"] * 40 + ["too_many"] * 10 and arrived(a) == 40
+    assert change(nodes[1], [name + "a"], ["question"], topic="cfg/fetch") == ["too_many"]          # it asks as much of the device
+    assert time.monotonic() - start < 50                                                            # or one more would be due
+    assert change(nodes[0], [name + "b"], range(3)) == ["sent"] * 3 and arrived(b) == 3
+    alarm = alarm_about(nodes[0], "configure")
+    assert (alarm["cause"], alarm["allowed"], alarm["topic"]) == ("changes_to_one", 100, f"c2d/{name}a/cfg/change")
+    assert not alarm["held"] and alarm["seen"] >= 110
+
+
+def test_a_change_sent_again_isnt_a_new_one(fresh, name, numbers):
+    """So a back end can send it until the device has it, by either node, and the acknowledgements go on."""
+    nodes = fresh
+    numbers("configure", "configure", 2, 1000, 3, 1000, MANY, 1)
+    a, b = Raw(nodes[0].mqtt, name + "a"), Raw(nodes[0].mqtt, name + "b")
+    for _ in range(20):
+        assert change(nodes[0], [name + "a"], ["one", "two"]) == ["sent"] * 2
+        assert change(nodes[1], [name + "a"], ["one"]) == ["sent"]
+    assert change(nodes[1], [name + "a"], ["three", "two", "one"]) == ["too_many", "sent", "sent"]
+    assert change(nodes[0], [name + "b"], ["one"]) == ["sent"]                      # the same words, for another device: the third of all
+    assert change(nodes[0], [name + "b", name + "a"], ["two", "one"]) == ["too_many", "sent", "sent", "sent"]
+    for topic in ("cfg/state/ack", "cfg/audit/ack"):
+        assert change(nodes[0], [name + "a"], range(200), topic=topic) == ["sent"] * 200
+    assert arrived(a) == 60 + 2 + 2 + 400 and arrived(b) == 2
+
+
+def test_a_service_changes_so_many_devices(fresh, name, numbers):
+    """To all of them together. What reaches no device doesn't count, and is as new as before."""
+    nodes = fresh
+    numbers("configure", "configure", MANY, 1, 5, 1000, MANY, 1)
+    devices = [Raw(nodes[i % 2].mqtt, f"{name}-{i}") for i in range(8)]
+    for _ in range(3):
+        assert change(nodes[0], [name + "-away"], "xyz") == ["offline"] * 3
+    assert change(nodes[0], [f"{name}-{i}" for i in range(8)], ["wrong"]) == ["sent"] * 5 + ["too_many"] * 3
+    assert [arrived(d, 0.1) for d in devices] == [1] * 5 + [0] * 3
+    assert change(nodes[0], [name + "-0", name + "-7"], ["x"], topic="cfg/state/ack") == ["sent"] * 2     # those have no limit to all
+    alarm = alarm_about(nodes[0], "configure")
+    assert (alarm["cause"], alarm["seen"], alarm["allowed"], alarm["topic"]) == ("changes", 8, 5, f"c2d/{name}-5/cfg/change")
+
+
+def test_what_isnt_new_has_a_limit_too(fresh, name):
+    """Each message costs the device data, also one that it has already."""
+    nodes = fresh
+    a, b = Raw(nodes[0].mqtt, name + "a"), Raw(nodes[0].mqtt, name + "b")
+    start = time.monotonic()
+    got = change(nodes[1], [name + "a"], ["again"] * 300)
+    assert got[:100] == ["sent"] * 100 and got.count("sent") <= 101 + (time.monotonic() - start)
+    got = change(nodes[1], [name + "b"], range(300), topic="cfg/state/ack")
+    assert got[:100] == ["sent"] * 100 and got.count("sent") <= 101 + (time.monotonic() - start)
+    alarm = alarm_about(nodes[0], "configure")
+    assert (alarm["cause"], alarm["allowed"]) == ("configuration_to_one", 100)
+    wait_for(lambda: change(nodes[1], [name + "a"], ["again"]) == ["sent"], 3, "room for one more")
+    assert arrived(a) >= 101 and arrived(b) >= 100
+
+
+def test_configuration_without_a_number(fresh, db, name):
+    """Nothing is sent, and it is noticed. New numbers are followed."""
+    nodes = fresh
+    d = Raw(nodes[0].mqtt, name)
+    with db.transaction():
+        row = db.execute(f"DELETE FROM configure_limit WHERE service = '' RETURNING {SIX}").fetchone()
+    try:
+        time.sleep(2.3)
+        assert change(nodes[0], [name], ["x"]) == ["too_many"] and change(nodes[0], [name], ["x"], topic="cfg/state/ack") == ["too_many"]
+        both = wait_for(lambda: len(x := of(nodes[0], "configure")) == 2 and x, what="both alarms")
+        assert {a["cause"] for a in both} == {"changes", "configuration_to_one"}
+        assert change(nodes[0], [name], ["x"], token="everything") == ["sent"] and order(nodes[0], name) == ["sent"]
+    finally:
+        db.execute(f"INSERT INTO configure_limit (service, {SIX}) VALUES ('', %s, %s, %s, %s, %s, %s)", row)
+        time.sleep(2.3)
+    assert row == (100, 60, 1000, 0.1, 100, 1)
+    assert change(nodes[0], [name], ["x"]) == ["sent"] and arrived(d) == 3
+
+
+@pytest.mark.parametrize("row", ["('', 1, 1, 1, 1, 1, 1)", *(f"('x', {six})" for six in (
+    "0, 1, 1, 1, 1, 1", "1, 0, 1, 1, 1, 1", "1, 1, 0.5, 1, 1, 1", "1, 1, 1, -1, 1, 1", "1, 1, 1, 1, 0, 1", "1, 1, 1, 1, 1, 0",
+    "'NaN', 1, 1, 1, 1, 1", "1, 'NaN', 1, 1, 1, 1", "1, 1, 'NaN', 1, 1, 1", "1, 1, 1, 'NaN', 1, 1", "1, 1, 1, 1, 'NaN', 1", "1, 1, 1, 1, 1, 'NaN'"))])
+def test_a_number_for_configuration_that_means_nothing(nodes, db, row):
+    with pytest.raises(Exception, match="violates (check|unique) constraint"):
+        db.execute(f"INSERT INTO configure_limit (service, {SIX}) VALUES {row}")

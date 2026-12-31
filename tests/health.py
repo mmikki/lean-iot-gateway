@@ -1,15 +1,17 @@
-"""A real device's health reports, through the gateway to whoever monitors: docs/health.md. scripts/check.sh health runs both:
+"""A real device's health reports, through the gateway to whoever monitors: docs/health.md. scripts/check.sh health runs them all:
 health.py held       it is held, and tells how it is all the same. The cloud sets its interval, and the next report comes by that
-health.py trouble    nothing before its registration is answered. Then its failing sensor and its modem's troubles"""
+health.py trouble    nothing before its registration is answered. Then its failing sensor and its modem's troubles
+health.py flood      a service sends it changes of its configuration without end: docs/limits.md"""
 
 import base64
 import datetime as dt
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
-from cloud import KEYS, SERIAL, BackEnd, Log, Node, balance, check, wait_for
+from cloud import KEYS, SERIAL, BackEnd, Log, Node, balance, cbor, check, wait_for
 from jsonschema import Draft7Validator
 from referencing import Registry, Resource
 
@@ -109,6 +111,43 @@ def trouble():
     check(modem["last_loss"]["layer"] == "modem", "the last loss was the modem's own")
 
 
+def flood():
+    """The gateway passes 100 changes on, and the device takes 20 of those, since client 0.11.0. Here it takes the next after a minute."""
+    cloud.decide("PUT", "released")
+    check(cloud.answer("stored") == "sent", "registered and released")
+    wait_for(lambda: cloud.count("cfg/state"), "its configuration")
+    check((cloud.domains["telemetry"]["n"], cloud.domains["telemetry"]["e"]) == (0, 0), "never configured")
+    service = {"Authorization": "Bearer " + (KEYS / "access/configure").read_text().strip()}
+
+    def change(n, every_s, token):
+        """Made for the state that the one before it leaves."""
+        content = cbor({"enabled": True, "interval_s": every_s})
+        message = {"v": 1, "domain": "telemetry", "schema": 1, "n": n, "expect": [n - 1, 0], "content": content}
+        return node.publish("cfg/change", cbor(message), token)
+
+    answers = [change(n, n % 2 + 4, service) for n in range(1, 131)]
+    sent = answers.count("sent")
+    check(sent in (100, 101) and answers == ["sent"] * 100 + answers[100:], f"of 130 changes, the gateway passes {sent} on")
+    [alarm] = wait_for(lambda: node.ask("GET", "/alarms"), "an alarm")
+    check((alarm["service"], alarm["cause"], alarm["held"]) == ("configure", "changes_to_one", False), f"and it says whose they are: {alarm}")
+    wait_for(lambda: [e for e in log.events("recon.ignored") if e["recon_why"] == "too_often"], "the device drops some")
+
+    done, told = threading.Event(), set()
+
+    def ours():
+        """As a back end does: the same again, until the device has it."""
+        while not done.wait(2):
+            told.add(change(21, 1, {"Authorization": "Bearer " + (KEYS / "access/everything").read_text().strip()}))
+    threading.Thread(target=ours, daemon=True).start()
+    report, _ = monitoring.new(FIRST_S, "the report")
+    if not report["problems"]:                          # it went before the flood, and the next one goes 5 minutes after it
+        report, _ = monitoring.new(330, "the next report")
+    check([p["code"] for p in report["problems"]] == ["config_waits"], "it says that it takes no more changes")
+    wait_for(lambda: cloud.count("cfg/state") and cloud.domains["telemetry"]["n"] == 21, "the right change", 100)
+    done.set()
+    check(told == {"sent"} and log.events("app.recon_applied")[-1]["every_ms"] == 1000, "which was sent again until it was taken")
+
+
 log, node = Log(), Node(0)
 wait_for(lambda: node.devices() is not None, "a node")
 monitoring = Monitoring()
@@ -117,7 +156,7 @@ cloud = BackEnd(node)
 cloud.answers = False                   # until the scenario does
 wait_for(lambda: cloud.count("register"), "registration", 40)
 cloud.answers = True
-{"held": held, "trouble": trouble}[sys.argv[1]]()
+{"held": held, "trouble": trouble, "flood": flood}[sys.argv[1]]()
 wait_for(lambda: log.events("health.sent"), "the device knows that its report arrived", 5)
 check(not [e for e in log.events("conn.failed") if e["refusals"]], "it was never refused")
 node.p.terminate()

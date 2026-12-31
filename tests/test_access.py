@@ -108,7 +108,8 @@ def test_each_decision_is_recorded(nodes, db, name):
     assert rows.fetchall() == [("release", "release"), ("restrict", "hold"), ("restrict", "shut out"), ("release", "let in")]
 
 
-READS = ["SELECT 1 FROM kind", "SELECT 1 FROM fleet", "SELECT 1 FROM device_kind", "SELECT 1 FROM sending_limit"]
+READS = ["SELECT 1 FROM kind", "SELECT 1 FROM fleet", "SELECT 1 FROM device_kind", "SELECT 1 FROM sending_limit",
+         "SELECT 1 FROM configure_limit"]
 
 
 @pytest.mark.parametrize("user, allowed", [
@@ -125,6 +126,7 @@ def test_what_a_database_user_may_not_do(nodes, user, allowed):
                       "ALTER TABLE released ADD x int", "CREATE TABLE x (x int)",
                       *READS, "SELECT 1 FROM alarm", "UPDATE kind SET hold_s = 1e9", "UPDATE fleet SET held = 1", "DELETE FROM alarm",
                       "UPDATE sending_limit SET one_at_once = 1e9", "DELETE FROM sending_limit", "INSERT INTO sending_limit VALUES ('x', 'command')",
+                      "UPDATE configure_limit SET one_at_once = 1e9", "DELETE FROM configure_limit", "INSERT INTO configure_limit VALUES ('x')",
                       "UPDATE alarm SET held = false", "SELECT 1 FROM firmware_question", "DELETE FROM firmware_question",
                       "TRUNCATE firmware_question", "CREATE TEMP TABLE x (x int)"]
         for sql in statements:

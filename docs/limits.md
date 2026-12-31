@@ -121,18 +121,20 @@ It can't know how large the disk is: watch that as well.
 
 A service with a bug, or one that is broken into, can send commands without end. A restart every minute stops a device as well as a hold does, and nobody sees a decision
 in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/command-guide.md), as the client's reference applications do since release 0.10.0.
-But a flood to the whole fleet can only be stopped before it leaves. So since 31 December 2026 the gateway limits what each service sends with two rights:
+But a flood to the whole fleet can only be stopped before it leaves. So since 31 December 2026 the gateway limits what each service sends with three rights:
 
 | | To one device | To all devices together |
 |---|---|---|
 | **Commands** (`command`) | 10 at once, then one each second | 1,000 at once, then 100 each second |
 | **Orders for maintenance** (`maintain`): restarts, updates | 6 at once, then one each hour | 100 at once, then 10 each minute |
+| **New changes of the configuration,** and questions for it (`configure`) | 100 at once, then one each minute | 1,000 at once, then 10 each second |
+| **Everything with the right `configure`,** repeats and acknowledgements too | 100 at once, then one each second | No limit |
 
 - **What is too much isn't sent,** and `/publish` answers `too_many` for that message. The others of the call go on. Send it later, not at once.
-- **Somebody is told:** an open alarm names the service, and says which topic was the first to be refused. The causes are `commands` and `orders`, and with `_to_one` when it was too
-  much for one device. `seen` is how many the service would have needed at once, `allowed` how many it has. `down_too_many` in `/stats` counts the refused messages of each node.
+- **Somebody is told:** an open alarm names the service, and says which topic was the first to be refused. The causes are `commands`, `orders` and `changes`, and with `_to_one` when it was too
+  much for one device. `configuration_to_one` is about everything with the right `configure`. `seen` is how many the service would have needed at once, `allowed` how many it has. `down_too_many` in `/stats` counts the refused messages of each node.
 - **Each service has its own share,** also of what one device gets. So one that sends without end can't use up another's.
-- **What reaches no device doesn't count:** `offline`, `held`, `too_large` and `congested`. `unknown` does, as it may have arrived. A command sent again because no reply came counts too.
+- **What reaches no device doesn't count:** `offline`, `held`, `too_large` and `congested`. `unknown` does, as it may have arrived. A command sent again because no reply came counts too. [A change doesn't](#changes-of-the-configuration).
   But of a call, the gateway tries only as many as the service may still send to all, before it knows which devices are there.
 - **Holding, shutting out and closing alarms have no limit.** The brakes always work.
 - **It holds no device and stops no service.** That is for a person: hold the fleet, or change the token.
@@ -144,16 +146,34 @@ But a flood to the whole fleet can only be stopped before it leaves. So since 31
 
 | | Why |
 |---|---|
-| Configuration (`configure`) | [Not decided yet](compatibility.md#questions-to-decide). Each change wears a device's flash. Since release 0.11.0 the client takes 20 of a domain at once, and then one each 10 minutes. An older one stores all it gets. So your back end needs a lower limit of its own |
+| Acknowledgements of the configuration, to all devices together (`configure`) | After an outage every device reports at once, and reports again until it is answered |
 | Answers to registrations (`register`) | After an outage every device registers at once, and none may work before its answer |
 | Pieces of new software (`firmware`) | Each device asks for about 20 a second during an update |
+
+### Changes of the configuration
+
+Each change is written to the device's flash. At 10 a second, one page of it is worn out in [about a day](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/api-design.md)
+(section 62.1). And somebody who may change the configuration can give the whole fleet a wrong one.
+
+- **The device protects itself since release 0.11.0:** it takes 20 changes of a domain at once, and then one each 10 minutes. [What a back end must do about that](compatibility.md#what-the-back-end-must-do-itself).
+  An older one stores all it gets. With one change a minute, its page lasts for about 1 to 1.7 years.
+- **To one device, the numbers are those of a site's gateway** in the client: it may get a change for each of its devices, one after the other. The gateway can't tell a device's domains
+  apart, so it can't keep to the lower numbers of the others.
+- **To all of them, it buys time.** A wrong change reaches 1,000 devices at once, and 100,000 in 2 hours and 45 minutes. Somebody can take the service's token away meanwhile.
+  1,000 new devices with 5 changes each take 7 minutes. For a change to a large fleet, [raise the number first](running.md#5-how-much-services-may-send).
+- **The same change again isn't a new one.** A back end sends it again until the device has reported it, and the device stores it only once, as it is made for one state of the domain. So the gateway
+  keeps a hash of each change that it passes on, until it hasn't been sent for 10 minutes. It compares, and doesn't read.
+- **What costs only data has a limit too,** to one device: one message a second, as for commands.
+- **Nothing is lost.** Keep what gets `too_many`, and send it again later.
+- **A domain that is switched off is a change like any other,** as the gateway doesn't read it. When a service has used up a device's share, that waits for a minute at most.
+  A service for an urgent stop has a share of its own.
 
 **What it doesn't do:**
 
 - **It doesn't know the people.** Each service must limit its users itself, as must the back end's portal.
 - **Each node counts by itself, in memory.** Through n nodes, a service can send up to n times as much to all devices. What one device gets is counted where it is connected, so the
   other nodes give nothing more. But a restarted device may come back to another node, which counts from the beginning, and so does a restarted node. That is why the device has to count too.
-- **It doesn't look at the content.** Ten commands to open a valve are ten commands.
+- **It doesn't look at the content.** Ten commands to open a valve are ten commands. And one wrong change for each device of a small fleet isn't too many.
 
 **Why in the gateway,** and not only in each service: a service that is broken into would leave out its own limit. The numbers are in a table that no node and no service can change.
 
@@ -177,4 +197,4 @@ But a flood to the whole fleet can only be stopped before it leaves. So since 31
 On 26 December 2026: the layers and that the gateway holds a device by itself; kinds of devices from the beginning; and that it goes on holding when that hits the whole fleet.
 The other way was to only slow down then, which risks the disk. **The numbers are a first guess.** Compare them with what your devices really send.
 
-On 30 December 2026: the limits for services, and their numbers.
+On 30 December 2026: the limits for services, and their numbers. On 31 December 2026: those for the configuration.

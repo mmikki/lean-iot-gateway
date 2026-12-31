@@ -4,7 +4,7 @@ use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
 use crate::door::{Door, Newcomer};
 use crate::https::{Connection, Connections, EACH_SERVICE, FOR_A_SERVICE, FOR_THE_NODES, STRANGERS};
-use crate::limits::{self, Cause, Limits, Meter, Sending, Sent, Share};
+use crate::limits::{self, Cause, Limits, Meter, Sending, Sent, Share, What};
 use crate::tls;
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
@@ -621,9 +621,9 @@ fn sending() -> Sending {
     let mut s = Sending::default();
     s.set(
         [
-            (("".into(), Right::Command), [share(10.0, 1.0), share(1000.0, 0.01)]),
-            (("".into(), Right::Maintain), [share(6.0, 3600.0), share(100.0, 6.0)]),
-            (("stop".into(), Right::Command), [share(2.0, 1.0), share(f64::INFINITY, 1.0)]),
+            (("".into(), What::Command), [share(10.0, 1.0), share(1000.0, 0.01)]),
+            (("".into(), What::Order), [share(6.0, 3600.0), share(100.0, 6.0)]),
+            (("stop".into(), What::Command), [share(2.0, 1.0), share(f64::INFINITY, 1.0)]),
         ]
         .into(),
     );
@@ -633,29 +633,29 @@ fn sending() -> Sending {
 #[test]
 fn a_service_sends_its_share_and_then_slowly() {
     let (mut s, start) = (sending(), Instant::now());
-    let mut many = |service: &str, right, client: &str, after: f64| {
-        (0..5000).filter(|_| s.take(service, right, client, start + Duration::from_secs_f64(after))).count()
+    let mut many = |service: &str, what, client: &str, after: f64| {
+        (0..5000).filter(|_| s.take(service, what, client, start + Duration::from_secs_f64(after))).count()
     };
-    assert_eq!([many("a", Right::Command, "d1", 0.0), many("a", Right::Command, "d1", 0.0)], [10, 0]);
-    assert_eq!([many("a", Right::Command, "d2", 0.0), many("b", Right::Command, "d1", 0.0)], [10, 10]); // each its own
-    assert_eq!([many("a", Right::Command, "d1", 0.9), many("a", Right::Command, "d1", 1.1)], [0, 1]);
-    assert_eq!([many("a", Right::Command, "d1", 5.2), many("a", Right::Command, "d1", 1e6)], [4, 10]); // never more than that
-    assert_eq!([many("a", Right::Maintain, "d1", 1e6), many("a", Right::Maintain, "d1", 1e6 + 7201.0)], [6, 2]);
-    assert_eq!([many("a", Right::Command, "", 0.0), many("a", Right::Command, "", 1.0)], [1000, 100]);
-    assert_eq!([many("stop", Right::Command, "d1", 0.0), many("stop", Right::Command, "", 0.0)], [2, 5000]);
-    assert_eq!(many("stop", Right::Maintain, "d1", 0.0), 6); // where it has none of its own, everybody's
-    assert_eq!(many("a", Right::Configure, "d1", 0.0), 0); // no number, nothing
+    assert_eq!([many("a", What::Command, "d1", 0.0), many("a", What::Command, "d1", 0.0)], [10, 0]);
+    assert_eq!([many("a", What::Command, "d2", 0.0), many("b", What::Command, "d1", 0.0)], [10, 10]); // each its own
+    assert_eq!([many("a", What::Command, "d1", 0.9), many("a", What::Command, "d1", 1.1)], [0, 1]);
+    assert_eq!([many("a", What::Command, "d1", 5.2), many("a", What::Command, "d1", 1e6)], [4, 10]); // never more than that
+    assert_eq!([many("a", What::Order, "d1", 1e6), many("a", What::Order, "d1", 1e6 + 7201.0)], [6, 2]);
+    assert_eq!([many("a", What::Command, "", 0.0), many("a", What::Command, "", 1.0)], [1000, 100]);
+    assert_eq!([many("stop", What::Command, "d1", 0.0), many("stop", What::Command, "", 0.0)], [2, 5000]);
+    assert_eq!(many("stop", What::Order, "d1", 0.0), 6); // where it has none of its own, everybody's
+    assert_eq!(many("a", What::Change, "d1", 0.0), 0); // no number, nothing
 }
 
 #[test]
 fn what_reached_no_device_is_given_back() {
     let (mut s, now) = (sending(), Instant::now());
     for _ in 0..100 {
-        assert!(s.take("a", Right::Command, "d", now));
-        s.give_back("a", Right::Command, "d");
+        assert!(s.take("a", What::Command, "d", now));
+        s.give_back("a", What::Command, "d");
     }
-    s.give_back("a", Right::Command, "d"); // once too often is no way to more
-    assert_eq!((0..20).filter(|_| s.take("a", Right::Command, "d", now)).count(), 10);
+    s.give_back("a", What::Command, "d"); // once too often is no way to more
+    assert_eq!((0..20).filter(|_| s.take("a", What::Command, "d", now)).count(), 10);
 }
 
 /// Or a node would remember every device that it ever had.
@@ -663,9 +663,9 @@ fn what_reached_no_device_is_given_back() {
 fn a_full_share_is_forgotten() {
     let (mut s, start) = (sending(), Instant::now());
     for d in 0..100 {
-        assert!(s.take("a", Right::Command, &d.to_string(), start) && s.take("a", Right::Maintain, &d.to_string(), start));
+        assert!(s.take("a", What::Command, &d.to_string(), start) && s.take("a", What::Order, &d.to_string(), start));
     }
-    assert!(s.take("stop", Right::Command, "", start)); // it has no limit, so there is nothing to remember
+    assert!(s.take("stop", What::Command, "", start)); // it has no limit, so there is nothing to remember
     assert_eq!(s.forget(start), 200);
     assert_eq!(s.forget(start + Duration::from_secs(2)), 100);
     assert_eq!(s.forget(start + Duration::from_secs(3601)), 0);
@@ -682,12 +682,162 @@ fn a_service_that_goes_on_is_one_alarm_in_a_while() {
 #[test]
 fn what_is_counted() {
     let of = |topic: &str| limits::counted(&format!("c2d/SN-1/{topic}"));
-    for (topic, right) in
-        [("cmd", Right::Command), ("actuators/1", Right::Command), ("maint", Right::Maintain), ("maint/x", Right::Maintain)]
+    for (topic, what) in
+        [("cmd", What::Command), ("actuators/1", What::Command), ("maint", What::Order), ("maint/x", What::Order)]
     {
-        assert_eq!(of(topic), Some(right), "{topic}");
+        assert_eq!(of(topic), Some(what), "{topic}");
     }
-    for topic in ["cfg/change", "config/x", "register/ack", "fw/1/A/0"] {
+    for topic in
+        ["cfg/change", "cfg/fetch", "config/x", "cfg", "cfg/", "cfg/state", "cfg/state/ack/", "cfg/state/ack/x", "cfg/new"]
+    {
+        assert_eq!(of(topic), Some(What::Change), "{topic}");
+    }
+    for topic in ["cfg/state/ack", "cfg/audit/ack"] {
+        assert_eq!(of(topic), Some(What::Configuration), "{topic}");
+    }
+    for topic in ["register/ack", "fw/1/A/0"] {
         assert_eq!(of(topic), None, "{topic}");
     }
+}
+
+/// As in schema.sql, and a service `free` without any limit.
+fn configuring() -> Sending {
+    let share = |at_once, every_s| Share { at_once, every_s };
+    let mut s = Sending::default();
+    s.set(
+        [
+            (("".into(), What::Change), [share(100.0, 60.0), share(1000.0, 0.1)]),
+            (("".into(), What::Configuration), [share(100.0, 1.0), share(f64::INFINITY, 1.0)]),
+            (("free".into(), What::Change), [share(f64::INFINITY, 1.0); 2]),
+            (("free".into(), What::Configuration), [share(f64::INFINITY, 1.0); 2]),
+        ]
+        .into(),
+    );
+    s
+}
+
+const CHANGE: &str = "c2d/d/cfg/change";
+const ACK: &str = "c2d/d/cfg/state/ack";
+
+#[test]
+fn a_device_gets_so_many_changes() {
+    let (mut s, start) = (configuring(), Instant::now());
+    let at = |s| start + Duration::from_secs(s);
+    let mut n = 0u32;
+    let mut new = |s: &mut Sending, when| {
+        n += 1;
+        s.take_for("a", CHANGE, &n.to_be_bytes(), Some("d"), when).map(|_| ())
+    };
+    assert!((0..100).all(|_| new(&mut s, at(0)).is_ok()));
+    assert_eq!(
+        [new(&mut s, at(0)), new(&mut s, at(59)), new(&mut s, at(60)), new(&mut s, at(61))],
+        [Err(What::Change), Err(What::Change), Ok(()), Err(What::Change)]
+    );
+    // Another device, another service, and one without limits.
+    assert!(s.take_for("a", "c2d/e/cfg/change", b"x", Some("e"), at(61)).is_ok());
+    assert!(s.take_for("b", CHANGE, b"x", Some("d"), at(61)).is_ok());
+    assert!((0..5000u32).all(|i| s.take_for("free", CHANGE, &i.to_be_bytes(), Some("d"), at(61)).is_ok()));
+}
+
+/// A back end sends a change until the device has reported it, and the device stores it once.
+#[test]
+fn a_change_sent_again_is_no_new_one() {
+    let (mut s, start) = (configuring(), Instant::now());
+    let at = |s| start + Duration::from_secs(s);
+    for to_one in [None, Some("d")] {
+        for t in 0..5000 {
+            assert!(s.take_for("a", CHANGE, b"again", to_one, at(t * 10)).is_ok(), "{to_one:?} {t}");
+        }
+    }
+    let end = 50_000;
+    for i in 1..100u32 {
+        assert!(s.take_for("a", CHANGE, &i.to_be_bytes(), Some("d"), at(end)).is_ok(), "{i}");
+    }
+    let mut then = |topic, what: &[u8], s_later| s.take_for("a", topic, what, Some("d"), at(end + s_later)).map(|_| ());
+    assert_eq!(then(CHANGE, b"new", 5), Ok(())); // the one that `again` took is there again
+    assert_eq!(then(CHANGE, b"newer", 5), Err(What::Change));
+    assert_eq!(then(CHANGE, b"again", 5), Ok(()));
+    assert_eq!(then("c2d/d/cfg/fetch", b"again", 5), Err(What::Change)); // the same bytes, and something else
+    assert_eq!(then(CHANGE, b"newer", 5), Err(What::Change)); // it wasn't sent, so it is as new as before
+    assert_eq!(then(CHANGE, b"again", 604), Ok(())); // still the same one
+    assert!((0..10u32).all(|i| then(CHANGE, &(1000 + i).to_be_bytes(), 604).is_ok()));
+    assert_eq!(then(CHANGE, b"newest", 604), Err(What::Change));
+    assert_eq!(then(CHANGE, b"again", 1205), Ok(())); // after 10 minutes without it, a new one
+    assert!((0..9u32).all(|i| then(CHANGE, &(2000 + i).to_be_bytes(), 1205).is_ok()));
+    assert_eq!(then(CHANGE, b"newest", 1205), Err(What::Change));
+}
+
+/// It is new to another service, whose share it takes, to one device after it was counted for all, and when it reached no device before.
+#[test]
+fn a_change_is_new_once_for_each() {
+    let (mut s, now, one) = (configuring(), Instant::now(), Some("d"));
+    for i in 0..100u32 {
+        assert!(s.take_for("a", CHANGE, &i.to_be_bytes(), None, now).is_ok());
+        assert!(s.take_for("a", CHANGE, &i.to_be_bytes(), one, now).is_ok());
+        let taken = s.take_for("b", CHANGE, &i.to_be_bytes(), one, now).unwrap();
+        s.give_back_for("b", taken, one);
+        assert!(s.take_for("b", CHANGE, &i.to_be_bytes(), one, now).is_ok());
+    }
+    for service in ["a", "b"] {
+        assert_eq!(s.take_for(service, CHANGE, b"one more", one, now), Err(What::Change), "{service}");
+    }
+}
+
+/// Repeats and acknowledgements can't be sent without end either.
+#[test]
+fn a_device_gets_so_much_configuration() {
+    let (mut s, start) = (configuring(), Instant::now());
+    for (topic, client) in [(ACK, "d"), ("c2d/e/cfg/audit/ack", "e"), ("c2d/f/cfg/change", "f")] {
+        let mut many = |n, after| {
+            let now = start + Duration::from_secs(after);
+            (0..n).filter(|_| s.take_for("a", topic, b"same", Some(client), now) != Err(What::Configuration)).count()
+        };
+        assert_eq!([many(500, 0), many(500, 5), many(500, 1000)], [100, 5, 100], "{topic}");
+    }
+    // To all of them together, acknowledgements have no limit. Changes do.
+    assert!((0..5000).all(|_| s.take_for("a", ACK, b"x", None, start).is_ok()));
+    let mut many = |after| {
+        let now = start + Duration::from_secs(after);
+        (0..5000u32).filter(|i| s.take_for("a", CHANGE, &(i + after as u32 * 5000).to_be_bytes(), None, now).is_ok()).count()
+    };
+    assert_eq!([many(0), many(1), many(3)], [1000, 10, 20]);
+}
+
+/// The one that was refused for the other limit too.
+#[test]
+fn a_change_that_reached_no_device_is_given_back() {
+    let (mut s, now) = (configuring(), Instant::now());
+    for to_one in [None, Some("d")] {
+        for i in 0..5000u32 {
+            let taken = s.take_for("a", CHANGE, &(i % 7).to_be_bytes(), to_one, now).unwrap();
+            s.give_back_for("a", taken, to_one);
+        }
+    }
+    assert!((0..100).all(|_| s.take_for("a", ACK, b"x", Some("d"), now).is_ok()));
+    for i in 0..500u32 {
+        assert_eq!(s.take_for("a", CHANGE, &i.to_be_bytes(), Some("d"), now), Err(What::Configuration));
+    }
+    let later = now + Duration::from_secs(100);
+    let sent = (0..500u32).filter(|i| s.take_for("a", CHANGE, &i.to_be_bytes(), Some("d"), later).is_ok()).count();
+    assert_eq!(sent, 100);
+}
+
+#[test]
+fn changes_are_forgotten() {
+    let (mut s, start) = (configuring(), Instant::now());
+    for i in 0..50u32 {
+        assert!(s.take_for("a", CHANGE, &i.to_be_bytes(), Some("d"), start).is_ok());
+        assert!(s.take_for("free", CHANGE, &i.to_be_bytes(), Some("d"), start).is_ok()); // nothing to remember
+    }
+    assert_eq!(s.forget(start), 52);
+    assert_eq!(s.forget(start + Duration::from_secs(599)), 51);
+    assert_eq!(s.forget(start + Duration::from_secs(3001)), 0);
+}
+
+#[test]
+fn without_a_number_nothing_is_configured() {
+    let (mut s, now) = (sending(), Instant::now());
+    assert_eq!(s.take_for("a", CHANGE, b"x", None, now), Err(What::Change));
+    assert_eq!(s.take_for("a", ACK, b"x", Some("d"), now), Err(What::Configuration));
+    assert!(s.take_for("a", "c2d/d/register/ack", b"x", Some("d"), now).is_ok());
 }

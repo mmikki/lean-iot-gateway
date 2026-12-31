@@ -4,6 +4,7 @@
 
 use crate::access::Right;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant};
 
 /// A topic without its d2c/{serial}/ or c2d/{serial}/.
@@ -50,6 +51,9 @@ pub enum Cause {
     CommandsToOne,
     Orders,
     OrdersToOne,
+    Changes,
+    ChangesToOne,
+    ConfigurationToOne,
 }
 use Cause::*;
 
@@ -66,6 +70,9 @@ impl Cause {
             CommandsToOne => "commands_to_one",
             Orders => "orders",
             OrdersToOne => "orders_to_one",
+            Changes => "changes",
+            ChangesToOne => "changes_to_one",
+            ConfigurationToOne => "configuration_to_one",
         }
     }
 
@@ -219,19 +226,42 @@ impl Meter {
     }
 }
 
-/// The right that a message to a device needs, if it is of those that are counted: a command, or an order for maintenance. Not the others,
-/// and why: docs/limits.md.
-pub fn counted(topic: &str) -> Option<Right> {
-    Some(Right::to_send(below(topic))).filter(|r| matches!(r, Right::Command | Right::Maintain))
+/// What a service sends to the devices, each counted by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Command,
+    Order,         // for maintenance
+    Change,        // of the configuration, or a question for it: the first time that the device gets it
+    Configuration, // everything with the right `configure`, to one device: repeats and acknowledgements too
+}
+use What::*;
+
+impl What {
+    pub const ALL: [What; 4] = [Command, Order, Change, Configuration];
+
+    /// The alarm when a service sends more of these than it may.
+    pub fn too_many(self, to_one: bool) -> Cause {
+        match (self, to_one) {
+            (Command, false) => Commands,
+            (Command, true) => CommandsToOne,
+            (Order, false) => Orders,
+            (Order, true) => OrdersToOne,
+            (Change, false) => Changes,
+            (Change, true) => ChangesToOne,
+            (Configuration, _) => ConfigurationToOne,
+        }
+    }
 }
 
-/// The alarm when a service sends more of these than it may.
-pub fn too_many(right: Right, to_one: bool) -> Cause {
-    match (right, to_one) {
-        (Right::Maintain, false) => Orders,
-        (Right::Maintain, true) => OrdersToOne,
-        (_, false) => Commands,
-        (_, true) => CommandsToOne,
+/// What a message to a device counts as. The others have no limit, and why: docs/limits.md. Of the configuration, only the two
+/// acknowledgements ask nothing of the device: whatever else comes below cfg/ is a change until somebody decides otherwise.
+pub fn counted(topic: &str) -> Option<What> {
+    match (below(topic), Right::to_send(below(topic))) {
+        (_, Right::Command) => Some(Command),
+        (_, Right::Maintain) => Some(Order),
+        ("cfg/state/ack" | "cfg/audit/ack", _) => Some(Configuration),
+        (_, Right::Configure) => Some(Change),
+        _ => None,
     }
 }
 
@@ -242,22 +272,32 @@ pub struct Share {
     pub every_s: f64,
 }
 
-/// For each service and right, to one device and to all of them. The table `sending_limit` in schema.sql.
-pub type Shares = HashMap<(String, Right), [Share; 2]>;
+/// For each service, to one device and to all of them. The tables `sending_limit` and `configure_limit` in schema.sql.
+pub type Shares = HashMap<(String, What), [Share; 2]>;
 
 const AGAIN: Duration = Duration::from_secs(10); // a service that goes on is no news before that
+const REPEATED: Duration = Duration::from_secs(600); // a change that is sent again within this is the same one
 
 /// What each service may still send, as this node counts it. It outlives the devices' connections: a restart ends just that.
 #[derive(Default)]
 pub struct Sending {
     shares: Shares,
-    left: HashMap<(String, Right, String), (Instant, f64)>, // the last name is the device's, or empty for all of them
+    left: HashMap<(String, What, String), (Instant, f64)>, // the last name is the device's, or empty for all of them
+    changes: HashMap<u64, Instant>, // those sent, and when for the last time. By a hash that nobody outside can work out
+    hash: RandomState,
     told: HashMap<(String, Cause), Instant>,
 }
 
+/// What a message took, to be given back if it reaches no device.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Taken {
+    what: Option<What>,
+    new: Option<u64>, // a change that wasn't sent before
+}
+
 /// Without a number of its own, a service has everybody's. Without that, nothing.
-fn share(shares: &Shares, service: &str, right: Right, client: &str) -> Share {
-    let find = |name: &str| shares.get(&(name.into(), right));
+fn share(shares: &Shares, service: &str, what: What, client: &str) -> Share {
+    let find = |name: &str| shares.get(&(name.into(), what));
     find(service).or_else(|| find("")).map_or(Share { at_once: 0.0, every_s: 1.0 }, |both| both[client.is_empty() as usize])
 }
 
@@ -272,26 +312,70 @@ impl Sending {
         self.shares = shares;
     }
 
-    pub fn share(&self, service: &str, right: Right, client: &str) -> Share {
-        share(&self.shares, service, right, client)
+    pub fn share(&self, service: &str, what: What, client: &str) -> Share {
+        share(&self.shares, service, what, client)
+    }
+
+    /// Whether the service may send this message too: to all devices together, or to this one. If not, of what it has sent too many.
+    ///
+    /// A device stores a change once, however often it comes: it names the state that it is made for. And a back end sends it again until
+    /// the device has reported it. So only a new one counts as a change. Repeats count as configuration.
+    pub fn take_for(
+        &mut self,
+        service: &str,
+        topic: &str,
+        payload: &[u8],
+        to_one: Option<&str>,
+        now: Instant,
+    ) -> Result<Taken, What> {
+        let Some(what) = counted(topic) else { return Ok(Taken::default()) };
+        let (client, mut taken) = (to_one.unwrap_or_default(), Taken { what: Some(what), new: None });
+        if matches!(what, Command | Order) {
+            return if self.take(service, what, client, now) { Ok(taken) } else { Err(what) };
+        }
+        let limited = what == Change && self.share(service, Change, client).at_once != f64::INFINITY;
+        let same = limited.then(|| self.hash.hash_one((service, to_one, topic, payload)));
+        taken.new = same.filter(|same| self.changes.get(same).is_none_or(|&at| now - at >= REPEATED));
+        if taken.new.is_some() && !self.take(service, Change, client, now) {
+            return Err(Change);
+        }
+        // To all of them it has no limit: after an outage every device needs its answers.
+        if to_one.is_some() && !self.take(service, Configuration, client, now) {
+            taken.what = None;
+            self.give_back_for(service, taken, to_one);
+            return Err(Configuration);
+        }
+        self.changes.extend(same.map(|same| (same, now)));
+        Ok(taken)
+    }
+
+    /// It reached no device.
+    pub fn give_back_for(&mut self, service: &str, taken: Taken, to_one: Option<&str>) {
+        let client = to_one.unwrap_or_default();
+        if let Some(what) = taken.what {
+            self.give_back(service, if what == Change { Configuration } else { what }, client);
+        }
+        if let Some(same) = taken.new {
+            self.changes.remove(&same);
+            self.give_back(service, Change, client);
+        }
     }
 
     /// Whether the service may send one more to this device, or to all of them if it is empty.
-    pub fn take(&mut self, service: &str, right: Right, client: &str, now: Instant) -> bool {
-        let share = self.share(service, right, client);
+    pub fn take(&mut self, service: &str, what: What, client: &str, now: Instant) -> bool {
+        let share = self.share(service, what, client);
         if share.at_once == f64::INFINITY {
             return true; // nothing to remember
         }
-        let entry = self.left.entry((service.into(), right, client.into())).or_insert((now, f64::MAX));
+        let entry = self.left.entry((service.into(), what, client.into())).or_insert((now, f64::MAX));
         *entry = (now, share.left(*entry, now));
         let may = entry.1 >= 1.0;
         entry.1 -= may as u8 as f64;
         may
     }
 
-    /// It reached no device.
-    pub fn give_back(&mut self, service: &str, right: Right, client: &str) {
-        if let Some((_, left)) = self.left.get_mut(&(service.into(), right, client.into())) {
+    pub fn give_back(&mut self, service: &str, what: What, client: &str) {
+        if let Some((_, left)) = self.left.get_mut(&(service.into(), what, client.into())) {
             *left += 1.0;
         }
     }
@@ -308,10 +392,11 @@ impl Sending {
     /// Those that have all of their share again are like new ones. Returns how many are left.
     pub fn forget(&mut self, now: Instant) -> usize {
         let shares = &self.shares;
-        self.left.retain(|(service, right, client), entry| {
-            let share = share(shares, service, *right, client);
+        self.left.retain(|(service, what, client), entry| {
+            let share = share(shares, service, *what, client);
             share.left(*entry, now) < share.at_once
         });
-        self.left.len()
+        self.changes.retain(|_, at| now - *at < REPEATED);
+        self.left.len() + self.changes.len()
     }
 }

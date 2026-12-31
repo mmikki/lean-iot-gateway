@@ -107,7 +107,7 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: eleven rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | The client's real firmware, on an emulated board, also while it is held. They wait in [a table of their own](firmware.md) | U, C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Devices that send too much or connect again and again: an alarm for each, tested ([how](limits.md)). Refused publishes: totals only, for each node | C |
-| B8 | A limit on how many commands and orders each service sends, to one device and to all of them. New in client 0.10.0's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md) | Must | Tested ([how](limits.md#when-a-service-sends-too-much)), with an alarm that names the service. A limit for each user is the service's own work | U, C |
+| B8 | A limit on how many commands, orders and changes of the configuration each service sends, to one device and to all of them. New in client 0.10.0's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md) | Must | Tested ([how](limits.md#when-a-service-sends-too-much)), with an alarm that names the service. Real client, flooded with changes: it says so, and the right one arrives by itself. A limit for each user is the service's own work | U, C, A |
 
 ## What the back end must do itself
 
@@ -118,7 +118,7 @@ a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-clo
   Release the device in the gateway first, and only then answer `stored`.
 - **Configuration:** store reports, acknowledge them, and send what differs, within the limits the device announced. Change a domain only so often, and show your operator
   what a device hasn't taken yet: since release 0.11.0 it takes 20 changes of a domain at once and then one each 10 minutes, and drops one too many without an answer.
-  Its health report then has the problem `config_waits`. [The gateway doesn't limit them](limits.md#when-a-service-sends-too-much).
+  Its health report then has the problem `config_waits`. [The gateway's limit](limits.md#changes-of-the-configuration) is higher, as it can't tell the domains apart.
 - **Commands:** only after `stored`, each with an ID and an expiry, and again with the same ID if no reply comes. Send one device at most two at a time: since release 0.10.0
   the reference applications drop a third without an answer while two replies wait for their acknowledgement, also just after a reconnect. Limit what each user can send, and
   raise an alarm when a device refuses some as too many (`too_often`, or `commands_refused` in its health report): the gateway doesn't read the replies.
@@ -174,5 +174,3 @@ with its latest code too ([weekly.yml](../.github/workflows/weekly.yml)), and op
    **Suggestion:** keep the code, but leave it out of the first milestone.
 2. **The simple configuration model,** kept for teaching. It needs `config/...` topics in A2 and A3 too.
    **Suggestion:** leave it out.
-3. **A limit for the right `configure`,** as commands and orders have (B8). A device protects its flash itself since release 0.11.0. An older one stores whatever comes.
-   **Suggestion:** add one, with room for the answers to every device's report after an outage.

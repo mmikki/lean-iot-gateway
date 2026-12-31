@@ -173,6 +173,20 @@ CREATE TABLE IF NOT EXISTS sending_limit (
 );
 INSERT INTO sending_limit VALUES ('', 'command', 10, 1, 1000, 0.01), ('', 'maintain', 6, 3600, 100, 6) ON CONFLICT DO NOTHING;
 
+-- The same for what needs the right `configure`. `one` and `all` are for new changes, and questions for a configuration, but not for the
+-- same one again. `any` is for everything with this right to one device: repeats and acknowledgements too. A table of its own, as the
+-- nodes of 31 December 2026 take every row above that isn't for commands for one about maintenance.
+CREATE TABLE IF NOT EXISTS configure_limit (
+    service     text   PRIMARY KEY,             -- as above
+    one_at_once float8 NOT NULL CHECK (one_at_once >= 1 AND one_at_once <> 'NaN'),
+    one_every_s float8 NOT NULL CHECK (one_every_s > 0 AND one_every_s <> 'NaN'),
+    all_at_once float8 NOT NULL CHECK (all_at_once >= 1 AND all_at_once <> 'NaN'),
+    all_every_s float8 NOT NULL CHECK (all_every_s > 0 AND all_every_s <> 'NaN'),
+    any_at_once float8 NOT NULL CHECK (any_at_once >= 1 AND any_at_once <> 'NaN'),
+    any_every_s float8 NOT NULL CHECK (any_every_s > 0 AND any_every_s <> 'NaN')
+);
+INSERT INTO configure_limit VALUES ('', 100, 60, 1000, 0.1, 100, 1) ON CONFLICT DO NOTHING;
+
 -- What somebody must look at. One for each device or service and cause, until it is closed.
 -- While one with `held` is open, its device can't be released.
 CREATE TABLE IF NOT EXISTS alarm (
@@ -239,6 +253,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
 GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE (closed_at, closed_by) ON alarm TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_kind TO lean_gateway;
-GRANT SELECT ON kind, fleet, retention, sending_limit TO lean_gateway;      -- a node can't raise a limit
+GRANT SELECT ON kind, fleet, retention, sending_limit, configure_limit TO lean_gateway;     -- a node can't raise a limit
 GRANT SELECT, INSERT ON decision TO lean_gateway;               -- it can add to the record, not change it
 GRANT EXECUTE ON FUNCTION message_days() TO lean_gateway;

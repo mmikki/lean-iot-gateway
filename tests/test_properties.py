@@ -17,7 +17,8 @@ from conftest import ACCESS, DB, Gateway, Raw, wait_for
 
 ALL = {"content_type": "application/cbor", "text": True, "expires_s": 3600}
 WRITTEN = b"\1\1\2\0\0\x0e\x10\3" + m.string("application/cbor")
-BEFORE_SENDING = ("DROP TABLE sending_limit; ALTER TABLE alarm DROP COLUMN service; "
+BEFORE_CONFIGURING = "DROP TABLE configure_limit;"
+BEFORE_SENDING = (BEFORE_CONFIGURING + "DROP TABLE sending_limit; ALTER TABLE alarm DROP COLUMN service; "
                   "CREATE UNIQUE INDEX alarm_open ON alarm (client_id, cause) WHERE closed_at IS NULL;")
 WILL = ("topic", "payload", "content_type", "is_text", "expires_s", "always")
 BEFORE_WILLS = BEFORE_SENDING + "".join(f"ALTER TABLE session DROP COLUMN will_{c};" for c in WILL)
@@ -148,7 +149,7 @@ def test_to_a_node_from_before(nodes, db):
         server.shutdown()
 
 
-@pytest.mark.parametrize("old", [BEFORE_PROPERTIES, BEFORE_WILLS, BEFORE_SENDING])
+@pytest.mark.parametrize("old", [BEFORE_PROPERTIES, BEFORE_WILLS, BEFORE_SENDING, BEFORE_CONFIGURING])
 def test_tables_from_before(nodes, tmp_path, old):
     """A node waits for them to be updated, and takes no device meanwhile. Nothing that was stored is lost, and an open alarm stays."""
     admin = psycopg.connect(DB, autocommit=True)
@@ -190,8 +191,12 @@ def test_tables_from_before(nodes, tmp_path, old):
             finally:
                 p.terminate()
                 p.wait(15)
-        # Again on the new tables, while somebody reads for long: it has nothing to add, so it waits for nobody.
+        # Again on the new tables, while somebody reads for long: it has nothing to add, so it waits for nobody. And the owner's numbers stay.
+        limits = ("sending_limit", "configure_limit")
+        for table in limits:
+            db.execute(f"UPDATE {table} SET one_at_once = 7")
         with psycopg.connect(earlier) as reader:
             reader.execute("SELECT count(*) FROM message")
             create_tables()
+        assert [db.execute(f"SELECT DISTINCT one_at_once FROM {table}").fetchall() for table in limits] == [[(7,)]] * 2
     admin.close()
