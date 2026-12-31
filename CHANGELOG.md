@@ -34,9 +34,14 @@ tested with.
   `/messages` and `/publish`. **Run `create-tables` before you update the nodes:**
   a new node doesn't start with the old tables. A device that sends broken
   properties is disconnected (0x81); before, they were ignored.
-- Tested with the client's release 0.8.0, through a whole life on two nodes, also
-  when a node or the database fails. A device of that release that is held while
-  it is away no longer loses its last messages: it sends them after its release.
+- Tested with the client's release 0.11.0, through a whole life on two nodes, also
+  when a node or the database fails. **What a back end must know of it:** the
+  client's reference applications take at most two commands at a time, and drop a
+  third without an answer. The client itself takes only so many changes of its
+  configuration. So send again what isn't answered, a command with the same ID:
+  [docs/compatibility.md](docs/compatibility.md#what-the-back-end-must-do-itself).
+  Since 0.8.0, a device that is held while it is away no longer loses its last
+  messages: it sends them after its release.
 - An acknowledged message is always stored. Before, some could be lost if the
   database ended the node's connection at the moment of storing them, such as
   when it stopped or handed over to another.

@@ -120,7 +120,7 @@ It can't know how large the disk is: watch that as well.
 ## When a service sends too much
 
 A service with a bug, or one that is broken into, can send commands without end. A restart every minute stops a device as well as a hold does, and nobody sees a decision
-in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/main/docs/command-guide.md), as the real client's reference applications do.
+in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/command-guide.md), as the client's reference applications do since release 0.10.0.
 But a flood to the whole fleet can only be stopped before it leaves. So since 31 December 2026 the gateway limits what each service sends with two rights:
 
 | | To one device | To all devices together |
@@ -144,7 +144,7 @@ But a flood to the whole fleet can only be stopped before it leaves. So since 31
 
 | | Why |
 |---|---|
-| Configuration (`configure`) | Not decided yet. A device stores what it gets, so a flood wears out its memory |
+| Configuration (`configure`) | [Not decided yet](compatibility.md#questions-to-decide). Each change wears a device's flash. Since release 0.11.0 the client takes 20 of a domain at once, and then one each 10 minutes. An older one stores all it gets. So your back end needs a lower limit of its own |
 | Answers to registrations (`register`) | After an outage every device registers at once, and none may work before its answer |
 | Pieces of new software (`firmware`) | Each device asks for about 20 a second during an update |
 
