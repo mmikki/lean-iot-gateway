@@ -24,6 +24,7 @@ const OWN: usize = 8 * 1024; // it always has these. The rest comes from what al
 pub const SHARED: usize = 64 << 20;
 const LONGEST_WILL: usize = 1024; // with its topic. The database keeps one for each device that is connected
 const LAST_WORDS: Duration = Duration::from_secs(5); // to write them to a device that doesn't read
+const ARRIVED: Duration = Duration::from_secs(30); // to read what a device sent before it closed, if it is slowed down
 
 /// What CONNECT said.
 struct Identity {
@@ -58,6 +59,7 @@ struct State {
     answers: [usize; 2],                // how much of these two is our answers to what it sent
     room: Option<OwnedSemaphorePermit>, // for what is more than its own
     ready: bool,                        // the directory has it: messages reach it
+    deaf: bool,                         // it takes nothing more. What it sent before that still counts
     closed: bool,
 }
 
@@ -170,9 +172,10 @@ async fn talk(node: Arc<Node>, device: Arc<Device>, mut socket: impl AsyncRead +
         let (from, to) = tokio::io::split(&mut socket);
         // Two halves of one task: a device that doesn't read can still be heard.
         let writer = device.write_all(to);
-        tokio::pin!(writer);
+        let reader = device.read_all(&node, from);
+        tokio::pin!(writer, reader);
         tokio::select! {
-            end = device.read_all(&node, from) => {
+            end = &mut reader => {
                 let reason = match end {
                     End::Over => 0,
                     End::Silent => { node.count("timed_out", 1); 0x8D }
@@ -183,7 +186,15 @@ async fn talk(node: Arc<Node>, device: Arc<Device>, mut socket: impl AsyncRead +
                 device.close(reason);
                 writer.await;
             }
-            _ = &mut writer => {}
+            _ = &mut writer => {
+                if device.deaf() {
+                    // It has closed. Perhaps it said goodbye before that, or sent messages that we haven't read yet.
+                    tokio::select! {
+                        _ = timeout(ARRIVED, &mut reader) => {}
+                        _ = device.closing.notified() => {} // it is back, or the node stops
+                    }
+                }
+            }
         }
     }
     drain(&mut socket).await;
@@ -243,6 +254,10 @@ impl Device {
 
     pub fn closed(&self) -> bool {
         self.state.lock().unwrap().closed
+    }
+
+    fn deaf(&self) -> bool {
+        self.state.lock().unwrap().deaf
     }
 
     pub fn set_released(&self, released: bool) {
@@ -463,7 +478,7 @@ impl Device {
             ack.extend(props);
         }
         let mut s = self.state.lock().unwrap();
-        if !s.closed {
+        if !s.closed && !s.deaf {
             s.ready = true;
             s.unsent.extend(m::packet(m::CONNACK, 0, &[&ack]));
             self.wake.notify_one();
@@ -500,7 +515,7 @@ impl Device {
     /// An answer. It is never dropped, so answers_taken() keeps them few.
     fn write(&self, data: &[u8]) {
         let mut s = self.state.lock().unwrap();
-        if !s.closed {
+        if !s.closed && !s.deaf {
             s.unsent.extend(data);
             s.answers[0] += data.len();
             self.wake.notify_one();
@@ -554,8 +569,17 @@ impl Device {
                 }
             };
             if !written {
-                return self.close(0);
+                return self.deafen();
             }
         }
+    }
+
+    /// Nothing can be written any more. Messages for it are refused from now on, and nobody waits until it takes our answers.
+    fn deafen(&self) {
+        let mut s = self.state.lock().unwrap();
+        if !s.closed {
+            *s = State { deaf: true, ..State::default() };
+        }
+        self.taken.notify_one();
     }
 }

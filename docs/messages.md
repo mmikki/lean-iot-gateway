@@ -72,6 +72,8 @@ A device can leave a will when it connects: a message that the gateway stores fo
 - **A later `register` means that it is back.** Every device sends one after it connects.
 - **No will is no proof that the device is there.** It may have set none, or its node was stopped and it never came back. Ask when you need to know: `GET /clients/{client}` says `"node": null` for a device that isn't connected.
 - **With its topic it may have 1 KB,** and it can only be on the device's own topics. Another one is left out and counted (`wills_refused`), and the device connects all the same.
+- **What a device sent before it closed still counts,** its goodbye too, also if it didn't wait for the answers. If the device is [slowed down](limits.md), the gateway reads that for
+  30 seconds at most. Until then `GET /clients/{client}` still names its node, but messages for it are refused as `offline`. What isn't read by then wasn't acknowledged either, and the will is stored.
 - **It counts for [the device's limits](limits.md)** each time it connects.
 - **Its type, whether it is text and its time** are passed on as for every message. The time counts from `at`, when the gateway noticed.
 
