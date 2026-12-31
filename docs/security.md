@@ -218,7 +218,7 @@ Whoever deploys it must do these. Without them the system isn't safe, however go
 
 - **Keep the device CA offline,** and let each device make its own key, in a chip that doesn't give it out.
 - **Sign the firmware,** and let the device check it before it runs.
-- **Separate the networks:** only port 8883 is open to the internet, and only for the nodes. The services' network must be [closed and watched](production.md#the-services-network): the tokens are the second line there, not the first.
+- **Separate the networks:** only the devices' port, 8883 or [443](running.md#port-443), is open to the internet, and only for the nodes. The services' network must be [closed and watched](production.md#the-services-network): the tokens are the second line there, not the first.
 - **Protect the devices' port against large attacks.** The gateway can't: [what the provider must do](production.md#the-devices-port), with an architecture for AWS.
 - **Keep secrets in a store made for them,** not in files in a repository, images or chat.
 - **Watch:** refused devices, refused callers, two connections with one identity, a sudden number of holds or releases, and the open [alarms](limits.md#the-alarm). An alarm that reaches nobody is none.

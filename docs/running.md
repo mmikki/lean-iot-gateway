@@ -142,6 +142,16 @@ gateway keeps the old one and writes why to its log.
 - **A token that leaked:** remove its line on every node at once, before anything else. Whoever had it gets `401` from then on. Then look in
   [the record](#who-decided-what) and in the log for what it did.
 
+## Port 443
+
+Some networks let out nothing but HTTPS. The devices there can use port 443: set it in the device, and let the load balancer pass 443 on
+to the same `MQTT_PORT`, with the TLS unopened. 8883 can stay open beside it. For the gateway nothing changes.
+
+- **Give the devices a server name of their own.** If a website shares the address, that name is what tells the two apart. The protocol's
+  name (ALPN) isn't enough: lean-c-iot-client 0.8.0 sends one only with its AWS profile, `x-amzn-mqtt-ca`. The gateway ignores it.
+- **The services' port isn't for 443 on the internet.** It [stays inside](production.md#the-services-network).
+- **A network that opens the TLS to look inside** still stops the device: it trusts only the CAs that it was given, and so it should.
+
 ## Open files
 
 Each connection takes one of the files that the process may have open. **Allow one for each device, and 2,000 more,** better the most that the system gives. Under systemd that is `LimitNOFILE=524288` in the service; without it, there are
@@ -158,7 +168,7 @@ All are environment variables.
 | `HTTP_CERT`, `HTTP_KEY`, `HTTP_CA` | Doesn't start | See 2 |
 | `TOKENS`, `NODE_TOKEN` | Doesn't start | See 3 |
 | `NODE_URL` | `https://127.0.0.1:HTTP_PORT` | Where the other nodes find this one. Its name must be in `HTTP_CERT` |
-| `MQTT_PORT`, `HTTP_PORT` | 1883, 8080 | Use 8883 for devices. Only that one may be open to the internet. A load balancer before it must pass the TLS through unopened |
+| `MQTT_PORT`, `HTTP_PORT` | 1883, 8080 | Use 8883 for devices, or [443](#port-443). Only the devices' port may be open to the internet. A load balancer before it must pass the TLS through unopened |
 | `MAX_QOS` | 0 | 1 for lean-c-iot-client: its messages are acknowledged once they are stored |
 | `BUFFER_MB` | 64 | For messages that wait for the database |
 | `HANDSHAKES` | 300 for each core | New TLS connections from devices a second. More wait, up to 8 seconds, and [each address gets its turn](device-port.md). 0: no limit, and no protection for the connected devices |

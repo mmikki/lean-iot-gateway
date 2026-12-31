@@ -56,7 +56,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | T6 | A refused certificate gets a TLS alert, never only a closed connection. Then the device waits minutes, not seconds: 5 to 10 at first, and longer each time (CONN-10) | Must | Real client. Only alerts that the client takes for a refusal: tested, for ten kinds of bad certificate chain | C, A |
 | T7 | A new server certificate and key without ending connections. The client doesn't check revocation, so they should live for weeks (TLS-11) | Must | Tested | C |
 | T8 | Small TLS records, if the client was built to ask for them (TLS-9, off by default, TLS 1.2) | Should | Every device gets records of at most 2 KB, whether it asks or not. Real client, built so: 14 KB sent at once. The records' lengths: tested, with 1.2 and 1.3. [The certificates must be small too](running.md#2-the-certificates) | C, A |
-| T9 | A device that asks for an ALPN name on port 443 gets a connection (CONN-7) | Should | Never tried | C |
+| T9 | A device that asks for an ALPN name on port 443 gets a connection (CONN-7) | Should | Real client, with its AWS profile: no other asks. Any name is ignored, and the answer has none: tested, with 1.2 and 1.3. [How to use port 443](running.md#port-443) | C, A |
 | T10 | TLS session resumption | No | The client doesn't resume (TLS-10) | |
 
 ## What a device may do
