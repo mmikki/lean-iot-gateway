@@ -13,6 +13,11 @@ tested with.
 
 ## [Unreleased]
 
+- A device that is slowed down, and closes without waiting for the answers to its
+  messages, is no longer reported as gone without a goodbye if it said one. And what it
+  sent before it closed is stored: before, messages that the gateway hadn't read yet
+  were lost, though never acknowledged. It reads them for 30 seconds at most
+  ([docs/messages.md](docs/messages.md#when-a-device-is-gone)).
 - What each service sends with the right `configure` is limited too: new changes of the
   configuration to one device and to all of them, and everything with this right to one
   device. The same change sent again isn't a new one. `/publish` answers `too_many` for
