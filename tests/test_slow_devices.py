@@ -57,7 +57,8 @@ def test_a_service_cannot_fill_the_memory_with_them(g, db):
         last = g.publish(*((n, "cmd", "x" * 8000) for n in names))
     took = memory(g) - before
     print(f"{took:.0f} MB")
-    assert set(last) == {"congested"} and took < 200                                # 300 MB without the limit for all
+    # It varies: 135 to 206 MB in about 70 runs, and 314 to 354 without the limit for all. The count below is exact.
+    assert set(last) == {"congested"} and took < 260
     stats = g.get("/stats")
     assert 60 * MB < stats["down_waiting_bytes"] <= 64 * MB and stats["down_congested"] >= 1000
 

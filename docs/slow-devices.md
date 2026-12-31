@@ -16,7 +16,7 @@
 | **A stranger** | Nothing | Nothing here: without a certificate there is no connection. [The port's own limits](device-port.md) are for them | The same |
 | **Somebody with one device's certificate,** also of a held device | The device, or its key | **All memory, in days** with the usual limits for a device | About 180 KB |
 | **Somebody with many certificates** | Many devices, or their keys | The same, faster | That for each of them |
-| **Somebody with a service's token** | The token, and devices that don't read just then | 400 KB for each such device, 4 GB for 10,000 | About 230 MB for 10,000 |
+| **Somebody with a service's token** | The token, and devices that don't read just then | 400 KB for each such device, 4 GB for 10,000 | About 320 MB for 10,000 |
 
 "Now" is calculated for the last three: a packet of 128 KB that is being read, 8 KB of answers, and the largest single answer, 43 KB.
 
@@ -76,12 +76,12 @@ Measured with the tests' limits for a device, which allow it nearly everything.
 
 | | Before | Now |
 |---|---|---|
-| A service sends 1,000 devices that don't read all it can | 284 MB | 128 MB |
+| A service sends 1,000 devices that don't read all it can | 284 MB | About 160 MB. It varies: 135 to 206 |
 | One device sends pings for 14 s, and takes no answer | 148 MB | Nothing that could be measured. The connection ended after 9 s |
 | The same with subscriptions | 206 MB | The same |
 | The same with messages | 149 MB | The same |
 
-**What a node needs,** calculated: 8 KB for each device and 64 MB, times 1.6 for what the buffers and TLS add. For 10,000 devices that is about 230 MB, instead of 4 GB. That is if all of them stop reading at once.
+**What a node needs,** calculated: 8 KB for each device and 64 MB, times 2.2 for what the buffers add, as measured above without TLS. For 10,000 devices that is about 320 MB, instead of 4 GB. That is if all of them stop reading at once.
 
 ## What changes
 

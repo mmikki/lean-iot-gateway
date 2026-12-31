@@ -19,6 +19,13 @@ def c(nodes):
         g.stop(signal.SIGKILL)
 
 
+def silent(db):
+    """As if the killed node had been silent for longer than the others wait. A moment later: its last heartbeat may still be on its
+    way to the database, and would undo this."""
+    time.sleep(0.5)
+    db.execute("UPDATE node SET seen_at = now() - interval '35 seconds' WHERE url LIKE '%18085'")
+
+
 def test_a_killed_node(c, nodes, db, name):
     """Another node says it, once. Not of a device that is back, nor of one that has had a will before, but none any more."""
     db.execute("INSERT INTO released VALUES (%s)", (name + "c",))
@@ -32,8 +39,7 @@ def test_a_killed_node(c, nodes, db, name):
     again = connect(nodes[0], name + "a")
     again.publish(f"d2c/{name}a/x", b"here")
     before = sum(n.get("/stats").get("wills_stored", 0) for n in nodes)
-    # As if it had been silent for longer than the others wait.
-    db.execute("UPDATE node SET seen_at = now() - interval '35 seconds' WHERE url LIKE '%18085'")
+    silent(db)
     is_gone(db, name, 25)                               # a node that has just started gives nobody up for 10 s
     is_gone(db, name + "b")
     is_gone(db, name + "c")
@@ -51,7 +57,7 @@ def test_a_device_is_back_while_its_node_is_given_up(c, nodes, db, name):
     with psycopg.connect(DB) as other:                  # as registering does
         other.execute("UPDATE session SET epoch = gen_random_uuid(), node_id = (SELECT node_id FROM node WHERE url LIKE '%%18080') "
                       "WHERE client_id = %s", (name,))
-        db.execute("UPDATE node SET seen_at = now() - interval '35 seconds' WHERE url LIKE '%18085'")
+        silent(db)
         wait_for(lambda: db.execute("SELECT 1 FROM pg_locks WHERE NOT granted").fetchone(), 25, "node that wants to store it")
     wait_for(lambda: not db.execute("SELECT 1 FROM node WHERE url LIKE '%18085'").fetchone(), 25, "end of the node")
     assert not messages(db, name) and db.execute("DELETE FROM session WHERE client_id = %s RETURNING 1", (name,)).fetchone()
@@ -81,7 +87,7 @@ def test_a_killed_node_while_the_database_takes_no_message(c, nodes, db, name):
     alive = "SELECT count(*) FROM node WHERE url NOT LIKE '%%18085' AND seen_at > clock_timestamp() - interval '4 seconds'"
     others = len(nodes)
     wait_for(lambda: db.execute(alive).fetchone()[0] == others, what="nodes")    # the test before may have held up their heartbeats
-    db.execute("UPDATE node SET seen_at = now() - interval '35 seconds' WHERE url LIKE '%18085'")
+    silent(db)
     with db.transaction():
         db.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
         for _ in range(16):

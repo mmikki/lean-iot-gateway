@@ -59,9 +59,13 @@ def test_a_stopping_node_waits_for_a_slow_database(c, db, name):
 def test_a_frozen_node_gives_its_devices_up(c, nodes, db, name):
     d = Raw(c.mqtt, name)
     c.p.send_signal(signal.SIGSTOP)
-    # As if it had been silent for 30 seconds: the next heartbeat of another node removes it.
-    db.execute("UPDATE node SET seen_at = now() - interval '1 minute' WHERE url LIKE '%18083'")
-    wait_for(lambda: not db.execute("SELECT 1 FROM session WHERE client_id = %s", (name,)).fetchone(), 30, "reaping")
+
+    def removed():
+        # As if it had been silent for a minute: another node removes it soon. Its last heartbeat may still be on its way to the
+        # database when it freezes, and undo this once. So not only at first.
+        db.execute("UPDATE node SET seen_at = now() - interval '1 minute' WHERE url LIKE '%18083' AND seen_at > now() - interval '30 seconds'")
+        return not db.execute("SELECT 1 FROM session WHERE client_id = %s", (name,)).fetchone()
+    wait_for(removed, 30, "reaping")
     c.p.send_signal(signal.SIGCONT)
     assert d.closed_with() == 0x8B       # connected, but unreachable: so it must connect again
     d = Raw(c.mqtt, name)
