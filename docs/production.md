@@ -93,7 +93,7 @@ flowchart LR
 
 | Part | How | Why |
 |---|---|---|
-| **Global Accelerator** | The only public address, port 8883 only | AWS [recommends it before a load balancer that passes TCP on](https://docs.aws.amazon.com/whitepapers/latest/aws-best-practices-ddos-resiliency/elastic-load-balancing-bp6.html), because it stops SYN floods. The load balancer itself doesn't |
+| **Global Accelerator** | The only public address, port 8883 only, and [443](running.md#port-443) if devices need it | AWS [recommends it before a load balancer that passes TCP on](https://docs.aws.amazon.com/whitepapers/latest/aws-best-practices-ddos-resiliency/elastic-load-balancing-bp6.html), because it stops SYN floods. The load balancer itself doesn't |
 | **Network Load Balancer** | [Internal](https://docs.aws.amazon.com/global-accelerator/latest/dg/about-endpoints-caveats.html), with a TCP listener. Give it a security group when you make it: [later isn't possible](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html). **Keep the devices' addresses** (`preserve_client_ip.enabled`): for targets given by IP address it is off by default | The gateway [shares by address](device-port.md#what-must-be-right-around-it). Nobody can go round the accelerator. The nodes take traffic only from it |
 | **Nodes** | In private networks, in at least two zones, more than a normal day needs, with [many open files](running.md#open-files) | One zone may fail. Spare capacity is the answer to handshakes |
 | **Shield Advanced** | Turned on [for the accelerator](https://docs.aws.amazon.com/waf/latest/developerguide/ddos-advanced-summary-protected-resources.html): it protects nothing by itself. With a health check | See below |

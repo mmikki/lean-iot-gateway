@@ -55,12 +55,13 @@ component() {     # component FILE: one file of tests, with its own database
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
 real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`, `will` or `forwarder`: tests/$1.py, or `held` or `trouble`: tests/health.py
-    local script="tests/real_client.py $1" own_nodes= image_of=linux
+    local script="tests/real_client.py $1" own_nodes= image_of=linux port=8883
     case $1 in
     milestone | will) script=tests/$1.py own_nodes=yes ;;
     held | trouble) script="tests/health.py $1" own_nodes=yes ;;
     forwarder) script=tests/forwarder.py image_of=forwarder ;;
     records) image_of=records ;;
+    clean) port=443 ;;                                   # as where a firewall lets nothing else out
     esac
     pod=lean-iot-gateway-real-client-$1; podman volume rm -f $pod; podman volume create $pod
     # The demo's certificates have the serial number as their common name too. Here they differ, or the wrong one could pass.
@@ -71,7 +72,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     in_pod --rm -v "$pod:/keys" $image:tests python tests/tokens.py /keys/access || return 1
     [ $own_nodes ] ||             # or it starts them itself
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
-        -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=8883 -e TLS_CERT=/keys/emqx/broker.pem \
+        -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=$port -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
     podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-$image_of" \
         sh -c 'ln -s /out/devices /devices
@@ -79,7 +80,8 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
             options "\"--health\"," ""      # only the scenarios about it: a report is one more message to count
             case $SCENARIO in
             will) options "\"--model\"" "\"--will\", \"d2c/DEMO-0001/status\", \"--model\"" ;;
-            clean) options "\"--session-expiry\", \"3600\"" "\"--clean\"" ;;
+            clean) options "\"--session-expiry\", \"3600\"" "\"--clean\""
+                options "\"8883\"" "\"443\", \"--profile\", \"aws\"" ;;      # the one that asks for a protocol by name there
             held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
             trouble) options "\"--model\"" "\"--health\", \"--modem\", \"/tmp/modem\", \"--io-fail-every\", \"2\", \"--model\""
                 python3 /client/modem_trouble.py & ;;

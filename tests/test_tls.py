@@ -51,11 +51,13 @@ def cloud(pki, tmp_path_factory):
         g.stop()
 
 
-def dial(pki, cert, version=None):
+def dial(pki, cert, version=None, names=()):
     ctx = ssl.create_default_context(cafile=f"{pki}/ca.pem")
     ctx.check_hostname = False
     if version:
         ctx.maximum_version = version
+    if names:
+        ctx.set_alpn_protocols(names)
     if cert:
         ctx.load_cert_chain(f"{pki}/{cert}.pem", f"{pki}/{cert}.key")
     return ctx.wrap_socket(socket.create_connection(("127.0.0.1", PORT), 5))
@@ -89,6 +91,15 @@ def test_a_certificate_without_one_good_serial_number_is_refused(pki, cloud, cer
         s = dial(pki, cert, version)
         s.settimeout(1)
         s.recv(1)
+
+
+@pytest.mark.parametrize("version", [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3], ids=["1.2", "1.3"])
+@pytest.mark.parametrize("name", ["x-amzn-mqtt-ca", "mqtt"])
+def test_a_protocols_name_is_no_obstacle(pki, cloud, name, version):
+    """ALPN. On port 443 the real client asks for the first one, if it has the AWS profile. No list of names here could have them all."""
+    d = Raw(PORT, "SN-1", dial=lambda: dial(pki, "SN-1", version, [name]))
+    assert d.code == 0 and d.s.version() == version.name.replace("_", ".")
+    assert d.s.selected_alpn_protocol() is None
 
 
 @pytest.mark.parametrize("cert", [None, "stranger"])

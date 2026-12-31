@@ -2,7 +2,7 @@
 application. scripts/check.sh real-client runs both:
 real_client.py limits     it is held, released, commanded, held again and shut out
 real_client.py outage     the database takes nothing for a minute
-real_client.py clean      as outage, but it asks for no kept session
+real_client.py clean      as outage, but it asks for no kept session. On port 443, with the AWS profile
 real_client.py full       as outage, while another device has filled the gateway's buffer
 real_client.py crazy      it sends more than its kind may, is held, repaired and released
 real_client.py records    built with a buffer of 4 KB for what it gets, it is sent much at once"""
