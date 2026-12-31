@@ -6,10 +6,10 @@ What a device tells of its own condition, how often, and what that costs. It wor
 
 | | |
 |---|---|
-| [health-report.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/health-report.md) | What each part is for, when it is sent, what a modem's trouble looks like, and the client's API |
-| [health.schema.json](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/api/schemas/health.schema.json) | Every field, with its number |
-| [The domain `health`](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/api/schemas/recon/domains/health.schema.json) | How the cloud sets the interval |
-| [cloud-guide.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/cloud-guide.md), section 5 | What a cloud does with the reports |
+| [health-report.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/health-report.md) | What each part is for, when it is sent, what a modem's trouble looks like, and the client's API |
+| [health.schema.json](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/api/schemas/health.schema.json) | Every field, with its number |
+| [The domain `health`](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/api/schemas/recon/domains/health.schema.json) | How the cloud sets the interval |
+| [cloud-guide.md](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md), section 5 | What a cloud does with the reports |
 
 This page has what a cloud's builder needs first, the whole calculation of the cost, and why it was decided so.
 
@@ -132,7 +132,7 @@ device (domain `mqtt`, 30 to 1,200 s), so a product can start at 300 and try lon
 **The report shows whether it was too long:** `ended.ping_timeout` rises, while the modem's part shows nothing wrong. This is the best example of a number that pays for itself.
 
 **Look for a second keep-alive below it.** The device's network stack may have one of its own, for TCP. The client's reference board had: on an idle connection it took 80 bytes every 23 s, about 9 MB a month, more than all the pings and reports together. It is off now.
-The price: a dead idle connection is found after up to 305 s, where that one took 87 s ([the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/health-report.md), section 7).
+The price: a dead idle connection is found after up to 305 s, where that one took 87 s ([the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/health-report.md), section 7).
 
 ## 3. What is reported
 
@@ -180,7 +180,7 @@ So a fault that comes and goes shows too: `{"code": "door_open", "since_s": 900,
 
 **For whoever reads the numbers:**
 
-- **Counters run from the device's start.** A lost report loses nothing, as the next one says it all. Take the difference of two. After a restart, begin again from 0. A smaller `uptime_s` shows one, but not every one: the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/cloud-guide.md), section 5, has the full rule.
+- **Counters run from the device's start.** A lost report loses nothing, as the next one says it all. Take the difference of two. After a restart, begin again from 0. A smaller `uptime_s` shows one, but not every one: the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md), section 5, has the full rule.
 - **Peaks** (`rtt_...`, `ack_max_ms`, `longest_step_us`, `sinr_min_db`) run from the last acknowledged report.
 - **What isn't there isn't 0.** It isn't known, or not new: the modem's levels are told once. And a modem in much trouble leaves out its longest lists when the report gets too long, `tech_s` first. They count on, and come back later.
 - **Ignore what you don't know.** Fields may be added, never changed.
@@ -202,7 +202,7 @@ The first three only a modem has. So they are a part of their own, `cellular`.
   **Or `modem`: the modem itself started anew.** That counts in `modem_resets` alone, not as a loss of the network, so the operator isn't blamed for it.
 - **Strong isn't good.** The example shows it: −84 dBm is a strong signal, but `sinr_db` −2 means that noise and interference are stronger than it. A dashboard that shows only dBm calls this device healthy.
 - **`resent` divided by `segments`** is the error rate as the device feels it, the same for every kind of connection. In the example it is 6%.
-- **What the pattern probably means,** such as a good signal with rising `rejects`: a table in [the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.8.0/docs/health-report.md), section 3. A pilot with real modems should correct it.
+- **What the pattern probably means,** such as a good signal with rising `rejects`: a table in [the client's page](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/health-report.md), section 3. A pilot with real modems should correct it.
 
 ### A mixed fleet
 
@@ -313,7 +313,7 @@ that happened were visible in the report beforehand. **Test with real modems in 
 Done in lean-c-iot-client on 27 and 28 December 2026: the contract, 300 s for the keep-alive, the missing counters, the module with its domain, the parts for the connection and the modem, and the report in both reference applications.
 **It takes 4.4 KB of flash and 1.5 KB of RAM** on a Cortex-M4, and the modem's part 3.0 and 0.3 KB more. The guess here was 1 to 2 KB and under 1 KB.
 
-**Real reports through this gateway** passed on 28 December 2026: [tests/health.py](../tests/health.py), run by `scripts/check.sh health`, with the client's reference application of release 0.7.0, and again the next day with 0.8.0. Each report was read as monitoring reads it, with the view and the user of [messages.md](messages.md#only-the-health-reports), and checked with the client's schema.
+**Real reports through this gateway** passed on 28 December 2026: [tests/health.py](../tests/health.py), run by `scripts/check.sh health`, with the client's reference application of release 0.7.0, again the next day with 0.8.0, and on 31 December with 0.11.0. Each report was read as monitoring reads it, with the view and the user of [messages.md](messages.md#only-the-health-reports), and checked with the client's schema.
 
 - **A held device** sent its report. The cloud set its interval to 300 s through the domain `health`, and the next report came 300 s after the first.
 - **A device whose registration nobody answered** sent none in 70 s, and one soon after the answer. In it were a sensor that failed, and what a simulated modem had gone through: refused by the network, its data connection ended, and started anew.

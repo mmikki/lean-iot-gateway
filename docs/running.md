@@ -175,7 +175,7 @@ Some networks let out nothing but HTTPS. The devices there can use port 443: set
 to the same `MQTT_PORT`, with the TLS unopened. 8883 can stay open beside it. For the gateway nothing changes.
 
 - **Give the devices a server name of their own.** If a website shares the address, that name is what tells the two apart. The protocol's
-  name (ALPN) isn't enough: lean-c-iot-client 0.8.0 sends one only with its AWS profile, `x-amzn-mqtt-ca`. The gateway ignores it.
+  name (ALPN) isn't enough: lean-c-iot-client 0.11.0 sends one only with its AWS profile, `x-amzn-mqtt-ca`. The gateway ignores it.
 - **The services' port isn't for 443 on the internet.** It [stays inside](production.md#the-services-network).
 - **A network that opens the TLS to look inside** still stops the device: it trusts only the CAs that it was given, and so it should.
 

@@ -132,6 +132,23 @@ def ping():
     return publish("cmd", {"do": "ping", "id": next(ids)})
 
 
+def drops_the_third():
+    """Since client 0.10.0, at most two replies wait for their acknowledgement. It drops the third command, and says so in its log."""
+    wait_for(lambda: len(events("app.command")) == 2 and events("app.commands_refused"), "it takes two, and drops the third")
+
+
+def answered_when_sent_again(number):
+    """Sends a command until its reply is stored, as a back end must: with the same ID. The device drops it while two replies wait."""
+    def look():
+        with psycopg.connect(os.environ["DB"]) as c:
+            if number in replies(c):
+                return True
+        publish("cmd", {"do": "ping", "id": number})
+        time.sleep(1)
+        return False
+    wait_for(look, f"command {number}, sent again with the same ID, is answered")
+
+
 def limits():
     check(answer("hold") == "sent", "it registered, and is told that it is held")
     device_says("cfg/state")
@@ -157,17 +174,19 @@ def outage():
         start = time.monotonic()
         # Its replies are QoS 1. After 30 seconds without an acknowledgement it takes the connection as lost.
         check([ping() for _ in range(3)] == ["sent"] * 3, "three commands while the database takes nothing")
+        drops_the_third()
         time.sleep(60 - (time.monotonic() - start))
         c.rollback()
     back = time.monotonic()
-    missing = {1, 2, 3}
+    missing = {1, 2}
     while missing:
         missing.discard(json.loads(device_says("reply", 60))["id"])
-    check(True, f"all three replies are stored, {time.monotonic() - back:.1f} s after the database came back")
+    check(True, f"both replies are stored, {time.monotonic() - back:.1f} s after the database came back")
     again = new_registration()
     publish("register/ack", {"v": 1, "req": again, "result": "stored"})
+    answered_when_sent_again(3)
     check(ping() == "sent", f"registered again, {time.monotonic() - back:.1f} s after")
-    while json.loads(device_says("reply"))["id"] != 4:              # the first three come twice
+    while json.loads(device_says("reply"))["id"] != 4:              # the first two come twice
         pass
     check(True, "and it answers a command")
 
@@ -179,13 +198,15 @@ def clean():
     with psycopg.connect(os.environ["DB"]) as c:
         c.execute("LOCK TABLE message IN ACCESS EXCLUSIVE MODE")
         check([ping() for _ in range(3)] == ["sent"] * 3, "three commands while the database takes no messages")
-        wait_for(lambda: results() == [3, 3, 3], "it gives the connection up, and reports that "
-                 "all three replies may not have arrived", 50)
+        drops_the_third()
+        wait_for(lambda: results() == [3, 3], "it gives the connection up, and reports that "
+                 "both replies may not have arrived", 50)
     again = new_registration()
     check(publish("register/ack", {"v": 1, "req": again, "result": "stored"}) == "sent" and ping() == "sent", "registered again")
-    wait_for(lambda: results() == [3, 3, 3, 1], "it answers a command, and gets the acknowledgement")
+    wait_for(lambda: results() == [3, 3, 1], "it answers a command, and gets the acknowledgement")
     with psycopg.connect(os.environ["DB"]) as c:
-        check(replies(c) == [1, 2, 3, 4], "the first three were stored after all, and nothing was sent twice")
+        check(replies(c) == [1, 2, 4], "the first two were stored after all, and nothing was sent twice")
+    answered_when_sent_again(3)
 
 
 def full():
@@ -207,7 +228,8 @@ def full():
         sender.start()
         wait_for(lambda: get("/stats").get("up_waited", 0) >= 1, "another device has filled the buffer")
         check([ping() for _ in range(3)] == ["sent"] * 3, "three commands reach the device")
-        wait_for(lambda: len(events("app.command")) == 3 and get("/stats")["up_waited"] >= 2, "it replies, and the gateway doesn't read that")
+        drops_the_third()
+        wait_for(lambda: get("/stats")["up_waited"] >= 2, "it replies, and the gateway doesn't read that")
         wait_for(lambda: events("conn.failed"), "without an acknowledgement, it gives the connection up", 50)
         time.sleep(max(0, 60 - (time.monotonic() - start)))
         stats = get("/stats")
@@ -215,10 +237,11 @@ def full():
     back = time.monotonic()
     sender.join(60)                                     # a TLS connection in Python isn't for two threads at once
     check([other.read(60) for _ in range(100)] == [(m.PUBACK, 0, i.to_bytes(2)) for i in range(1, 101)], "the other device's 100 messages are stored")
-    back_again(lambda: results() == [1, 1, 1], "registered again, its three replies are acknowledged, none refused or given up")
+    back_again(lambda: results() == [1, 1], "registered again, its two replies are acknowledged, none refused or given up")
     print(f"{time.monotonic() - back:.1f} s after the database came back")
     check(ping() == "sent", "registered again")
-    wait_for(lambda: results() == [1] * 4, "and it answers a command")
+    wait_for(lambda: results() == [1] * 3, "and it answers a command")
+    answered_when_sent_again(3)
     with psycopg.connect(os.environ["DB"]) as c:
         check(set(replies(c)) == {1, 2, 3, 4}, "all replies are stored")
     check(not [e for e in events("conn.failed") if e["refusals"]], "it was never refused")
