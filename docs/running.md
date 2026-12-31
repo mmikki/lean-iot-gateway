@@ -134,7 +134,7 @@ Whoever breaks into a node can't change it, but can add to it.
 
 ## 5. How much services may send
 
-[limits.md](limits.md#when-a-service-sends-too-much) says what happens to a service that sends too many commands or orders. The numbers are in the table `sending_limit`: so many at once,
+[limits.md](limits.md#when-a-service-sends-too-much) says what happens to a service that sends too many commands, orders or changes of the configuration. The numbers are in the table `sending_limit`: so many at once,
 and one more every so many seconds, to one device and to all of them. The row with an empty name is for each service without one of its own. Only the tables' owner can change them, and the
 nodes follow within seconds. **Look at them before the first start,** and compare them with what your services send on their busiest day:
 
@@ -142,6 +142,13 @@ nodes follow within seconds. **Look at them before the first start,** and compar
 UPDATE sending_limit SET all_at_once = 5000, all_every_s = 0.002 WHERE service = '' AND what = 'command';       -- 500 each second to all devices
 INSERT INTO sending_limit (service, what, one_at_once, one_every_s, all_at_once, all_every_s)
     VALUES ('urgent-stop', 'command', 10, 1, 'Infinity', 1);                        -- by its name in the file of tokens. To all of them: no limit
+```
+
+Those for the right `configure` are in a table of their own, `configure_limit`, with one row for each service: `one_` and `all_` are for new changes, and `any_` for everything with this right to one
+device. **Before you change the configuration of a large fleet,** see how long it takes, and raise the number for that time:
+
+```sql
+UPDATE configure_limit SET all_every_s = 0.01 WHERE service = '';                   -- 100 each second: 100,000 devices in 17 minutes
 ```
 
 **Give an urgent stop a service and a token of its own,** kept away from the usual one. Whoever has that token can command the whole fleet at once. So let its service do nothing else, and

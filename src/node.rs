@@ -1,12 +1,12 @@
 //! One gateway node: its devices, and the ways to the database and the other
 //! nodes.
 
-use crate::access::{Access, Right};
+use crate::access::Access;
 use crate::codec::{About, LONGEST_TYPE, Publish};
 use crate::device::{Device, SHARED};
 use crate::door::Door;
 use crate::https::Connections;
-use crate::limits::{self, Alarm, Limits, Meter, Sending, Sent};
+use crate::limits::{self, Alarm, Limits, Meter, Sending, Sent, Taken, What};
 use crate::store::{Lost, Raised, Registered, Result, Store, until_done, why};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -673,32 +673,29 @@ impl Node {
 
     // To the devices
 
-    /// Whether the service may send this one too: to all devices, or to this one. What has no limit it may.
-    fn take(&self, service: &str, m: &Down, to_one: bool) -> bool {
-        let to = if to_one { &m.client } else { "" };
-        limits::counted(&m.topic).is_none_or(|right| self.sending().take(service, right, to, Instant::now()))
+    /// Whether the service may send this one too: to all devices, or to this one. What has no limit it may. If not, of what it sends too many.
+    fn take(&self, service: &str, m: &Down, to_one: bool) -> std::result::Result<Taken, What> {
+        self.sending().take_for(service, &m.topic, &m.payload, to_one.then_some(&m.client), Instant::now())
     }
 
     /// It reached no device.
-    fn give_back(&self, service: &str, m: &Down, to_one: bool) {
-        if let Some(right) = limits::counted(&m.topic) {
-            self.sending().give_back(service, right, if to_one { &m.client } else { "" });
-        }
+    fn give_back(&self, service: &str, m: &Down, taken: Taken, to_one: bool) {
+        self.sending().give_back_for(service, taken, to_one.then_some(&m.client));
     }
 
     /// The service has sent more than it may, so somebody must look at it.
-    fn too_many(&self, service: &str, refused: &[&Down], to_one: bool) {
+    fn too_many(&self, service: &str, refused: &[(&Down, What)], to_one: bool) {
         self.count("down_too_many", refused.len());
-        for right in [Right::Command, Right::Maintain] {
-            let of_this = || refused.iter().filter(|m| limits::counted(&m.topic) == Some(right));
+        for what in What::ALL {
+            let of_this = || refused.iter().filter(|(_, w)| *w == what).map(|(m, _)| m);
             let Some(first) = of_this().next() else { continue };
-            let (to, cause) = (if to_one { first.client.as_str() } else { "" }, limits::too_many(right, to_one));
+            let (to, cause) = (if to_one { first.client.as_str() } else { "" }, what.too_many(to_one));
             let allowed = {
                 let mut sending = self.sending();
                 if !sending.tell(service, cause, Instant::now()) {
                     continue;
                 }
-                sending.share(service, right, to).at_once
+                sending.share(service, what, to).at_once
             };
             let more = of_this().filter(|m| !to_one || m.client == first.client).count();
             let alarm = Alarm { cause, seen: allowed + more as f64, allowed };
@@ -710,18 +707,19 @@ impl Node {
 
     /// Sends each message through the node that has the client. `service`: whose they are, as it has only its share (docs/limits.md).
     pub async fn publish(&self, service: &str, messages: Vec<Down>) -> Result<Vec<Outcome>> {
-        let may: Vec<bool> = messages.iter().map(|m| self.take(service, m, false)).collect();
-        let refused: Vec<&Down> = messages.iter().zip(&may).filter(|(_, may)| !**may).map(|(m, _)| m).collect();
+        let may: Vec<std::result::Result<Taken, What>> = messages.iter().map(|m| self.take(service, m, false)).collect();
+        let refused: Vec<(&Down, What)> = messages.iter().zip(&may).filter_map(|(m, may)| Some((m, may.err()?))).collect();
         self.too_many(service, &refused, false);
-        let messages: Vec<Down> = messages.into_iter().zip(&may).filter(|(_, may)| **may).map(|(m, _)| m).collect();
+        let (messages, taken): (Vec<Down>, Vec<Taken>) =
+            messages.into_iter().zip(&may).filter_map(|(m, may)| Some((m, may.ok()?))).unzip();
         let mut results: Vec<Outcome> = vec!["offline".into(); messages.len()];
         let done = self.pass_on(service, &messages, &mut results).await;
         // One whose fate is unknown may have arrived, so it counts.
-        let in_vain = messages.iter().zip(&results).filter(|(_, r)| *r != "sent" && *r != "unknown");
-        in_vain.for_each(|(m, _)| self.give_back(service, m, false));
+        let in_vain = messages.iter().zip(taken).zip(&results).filter(|(_, r)| *r != "sent" && *r != "unknown");
+        in_vain.for_each(|((m, taken), _)| self.give_back(service, m, taken, false));
         done?;
         let mut results = results.into_iter();
-        Ok(may.iter().map(|may| if *may { results.next().expect("one for each") } else { TOO_MANY }).collect())
+        Ok(may.iter().map(|may| if may.is_ok() { results.next().expect("one for each") } else { TOO_MANY }).collect())
     }
 
     /// After an error too, `results` says which were sent.
@@ -793,17 +791,19 @@ impl Node {
             .map(|(m, d)| match d {
                 None => "offline".into(),
                 Some(_) if held.contains(m.client.as_str()) && needs_release(m) => "held".into(),
-                Some(_) if !self.take(service, m, true) => {
-                    refused.push(m);
-                    TOO_MANY
-                }
-                Some(d) => {
-                    let outcome = d.send(&m.topic, &m.about, &m.payload);
-                    if outcome != "sent" {
-                        self.give_back(service, m, true);
+                Some(d) => match self.take(service, m, true) {
+                    Err(what) => {
+                        refused.push((m, what));
+                        TOO_MANY
                     }
-                    outcome.into()
-                }
+                    Ok(taken) => {
+                        let outcome = d.send(&m.topic, &m.about, &m.payload);
+                        if outcome != "sent" {
+                            self.give_back(service, m, taken, true);
+                        }
+                        outcome.into()
+                    }
+                },
             })
             .collect();
         self.too_many(service, &refused, true);

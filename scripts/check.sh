@@ -54,11 +54,11 @@ component() {     # component FILE: one file of tests, with its own database
     mkdir -p build/journal; rm -f "build/journal/$1.db"*      # what tiny-test-harness saw, for a failure
     in_pod --rm -v "$PWD/build/journal:/journal:z" -e TTH_JOURNAL="/journal/$1.db" $image:tests python -m pytest -q -ra --durations=3 "tests/$1.py"
 }
-real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`, `will` or `forwarder`: tests/$1.py, or `held` or `trouble`: tests/health.py
+real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone`, `will` or `forwarder`: tests/$1.py, or `held`, `trouble` or `flood`: tests/health.py
     local script="tests/real_client.py $1" own_nodes= image_of=linux port=8883
     case $1 in
     milestone | will) script=tests/$1.py own_nodes=yes ;;
-    held | trouble) script="tests/health.py $1" own_nodes=yes ;;
+    held | trouble | flood) script="tests/health.py $1" own_nodes=yes ;;
     forwarder) script=tests/forwarder.py image_of=forwarder ;;
     records) image_of=records ;;
     clean) port=443 ;;                                   # as where a firewall lets nothing else out
@@ -74,7 +74,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
     in_pod -d --name "$pod-gateway" -v "$pod:/keys:ro" -e DB="host=127.0.0.1 user=node1 dbname=postgres" -e INSECURE=yes \
         -e TOKENS=/keys/access/tokens -e NODE_TOKEN=/keys/access/node -e MAX_QOS=1 -e BUFFER_MB=$([ "$1" = full ] && echo 1 || echo 64) -e MQTT_PORT=$port -e TLS_CERT=/keys/emqx/broker.pem \
         -e TLS_KEY=/keys/emqx/broker.key -e TLS_CLIENT_CA=/keys/emqx/manufacturer-ca.pem $image:tests
-    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-$image_of" \
+    podman run -d --pod "$pod" --name "$pod-device" --user 0 -e SCENARIO="$1" -e CHANGE_EVERY_MS=$([ "$1" != flood ] || echo 60000) -v "$pod:/out" -v "$PWD/build/client:/client:ro,z" "$device-$image_of" \
         sh -c 'ln -s /out/devices /devices
             options() { sed -i "s|$1|$2|" /usr/local/lib/demo/run_devices.py; }
             options "\"--health\"," ""      # only the scenarios about it: a report is one more message to count
@@ -85,6 +85,7 @@ real-client() {   # real-client SCENARIO, of tests/real_client.py, or `milestone
             held) options "\"--model\"" "\"--health\", \"--keep-alive\", \"60\", \"--model\"" ;;
             trouble) options "\"--model\"" "\"--health\", \"--modem\", \"/tmp/modem\", \"--io-fail-every\", \"2\", \"--model\""
                 python3 /client/modem_trouble.py & ;;
+            flood) options "\"--model\"" "\"--health\", \"--model\"" ;;
             forwarder) options "\"iotc-ref\"" "\"iotc-forwarder\""      # without registering, its rules are in the file
                 options "\"--register\", \"--reg-ack-timeout\", \"2000\"" "\"--publish-limit\", \"0,0\", \"--forwarder\", \"/client/forwarder.json\""
                 options "\"--monitor-check\", os.environ.get(\"CHECK_S\", \"43200\"), " ""
@@ -157,7 +158,7 @@ for s; do
     vulnerabilities) start vulnerabilities-packages; start vulnerabilities-image; finish ;;
     real-client) start real-client limits; start real-client outage; start real-client milestone; start real-client clean; start real-client full; start real-client crazy; start real-client will; start real-client forwarder; start real-client records; finish ;;
     firmware) start firmware ;;                                         # beside those after it
-    health) start real-client held; start real-client trouble ;;         # held takes six minutes: before real-client, beside it
+    health) start real-client held; start real-client trouble; start real-client flood ;;      # held takes six minutes: before real-client, beside it
     esac
 done
 finish

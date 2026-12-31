@@ -13,6 +13,14 @@ tested with.
 
 ## [Unreleased]
 
+- What each service sends with the right `configure` is limited too: new changes of the
+  configuration to one device and to all of them, and everything with this right to one
+  device. The same change sent again isn't a new one. `/publish` answers `too_many` for
+  what is over: keep it, and send it again later. The alarms have the new causes
+  `changes`, `changes_to_one` and `configuration_to_one`, and the numbers are in the new
+  table `configure_limit`. **Before you update, compare them with what your services
+  send** ([docs/limits.md](docs/limits.md#changes-of-the-configuration)), and **run
+  `create-tables` before you update the nodes.**
 - What each service sends with the rights `command` and `maintain` is limited, to one
   device and to all of them. `/publish` answers `too_many` for what is over, and an
   alarm names the service: `/alarms` has a new field `service`. The numbers are in the
