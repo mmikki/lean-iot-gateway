@@ -102,11 +102,12 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 |---|---|---|---|---|
 | B1 | Every stored message, with the topic's checked serial number and any bytes: registrations are JSON, configuration is CBOR | Must | Real client: both arrived. [The interface](messages.md) is `GET /inbox`: tested | C, A |
 | B2 | To learn of new messages in well under a second, miss none after a restart, and not get slower as messages pile up | Must | Tested: soon, in order, after a restart, among 200,000 messages, and a service that was away too long learns it | C, A |
-| B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. Real client: `sent` and `held`. The others: tested | C |
+| B3 | To send to a device, and be told `sent`, `offline`, `too_large`, `congested` or `unknown`. `sent` doesn't mean that it arrived | Must | `held` too: A3. And `too_many`: B8. Real client: `sent` and `held`. The others: tested | C |
 | B4 | To hold, release, shut out and let in a device: `PUT` and `DELETE` on `/released/{client}` and `/blocked/{client}`. Let in again, it is limited until it is released | Must | Real client, but not letting it in again. That: tested | C |
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: eleven rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | The client's real firmware, on an emulated board, also while it is held. They wait in [a table of their own](firmware.md) | U, C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Devices that send too much or connect again and again: an alarm for each, tested ([how](limits.md)). Refused publishes: totals only, for each node | C |
+| B8 | A limit on how many commands and orders each service sends, to one device and to all of them. New in the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/main/docs/cloud-guide.md) on 30 December 2026, after 0.9.0 | Must | Tested ([how](limits.md#when-a-service-sends-too-much)), with an alarm that names the service. A limit for each user is the service's own work | U, C |
 
 ## What the back end must do itself
 
@@ -116,7 +117,8 @@ a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-clo
 - **Registration:** store, then answer `stored`, `hold` or `refused`, with the same `req`. The device asks again until `stored`.
   Release the device in the gateway first, and only then answer `stored`.
 - **Configuration:** store reports, acknowledge them, and send what differs, within the limits the device announced.
-- **Commands:** only after `stored`, each with an ID and an expiry, and again if no reply comes.
+- **Commands:** only after `stored`, each with an ID and an expiry, and again with the same ID if no reply comes. Limit what each user can send, and raise an
+  alarm when a device refuses some as too many (`too_often`): the gateway doesn't read the replies.
 - **Maintenance, firmware pieces,** and the answer to devices that ask whether they are still heard (`check`).
 
 ## The first milestone's test

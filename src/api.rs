@@ -134,7 +134,7 @@ async fn publish(
         Ok(Down { client: x.client, topic, payload, about })
     };
     let messages = orders.into_iter().map(read).collect::<Result<_, _>>()?;
-    node.publish(messages).await.map(Json).map_err(failed)
+    node.publish(&caller.name, messages).await.map(Json).map_err(failed)
 }
 
 /// An answer, and its memory until the last of it is written.
@@ -303,14 +303,15 @@ async fn close_alarms(State(node): App, Extension(caller): Who, body: Bytes) -> 
     Ok(Json(ids.iter().map(|id| closed.contains(id)).collect()))
 }
 
-async fn deliver(State(node): App, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
+/// `service`: for whom. A node from before 31 December 2026 doesn't say it.
+async fn deliver(State(node): App, Query(q): Query<HashMap<String, String>>, body: Bytes) -> Result<Json<Vec<Outcome>>, Failure> {
     let body: Vec<Arrived> = parse(body)?;
     let read = |Arrived(client, topic, payload, about)| {
         let payload = hex::decode(payload).map_err(bad)?;
         if about.fits() { Ok(Down { client, topic, payload, about }) } else { Err(bad("content_type or expires_s")) }
     };
     let messages = body.into_iter().map(read).collect::<Result<Vec<_>, Failure>>()?;
-    node.deliver(&messages).await.map(Json).map_err(failed)
+    node.deliver(q.get("service").map_or("", String::as_str), &messages).await.map(Json).map_err(failed)
 }
 
 async fn taken_over(State(node): App, body: Bytes) -> Result<Json<[u8; 0]>, Failure> {

@@ -1,5 +1,7 @@
 # When a device goes crazy
 
+This is about devices that send too much. [The last part](#when-a-service-sends-too-much) is about services that do.
+
 The gateway's part is built and tested. Layer 1 is in lean-c-iot-client: the device's own report since release 0.7.0, and its own limit since 0.8.0. This is S11 in [security.md](security.md#what-is-built-and-what-isnt).
 
 ## Why
@@ -104,15 +106,56 @@ It can't know how large the disk is: watch that as well.
 | `held_flood` | Held, and it floods what a held device may send, its health included | It was already |
 | `fleet` | Many devices held within an hour | |
 | `growth` | The messages take much more space than on any day before | |
+| `commands`, `commands_to_one`, `orders`, `orders_to_one` | [A service](#when-a-service-sends-too-much) sends more than it may, to all devices or to one | |
 
 ### The alarm
 
 - **Hold and alarm are stored together,** in one transaction. There is never a hold without its alarm.
-- It says which device and kind, the cause, how much was seen and allowed, the topic of the message that was too much, when, and whether the device is held.
-- **One for each device and cause** until somebody closes it, not one for each message. Who closed it is recorded.
+- It says which device and kind, or [which service](#when-a-service-sends-too-much), the cause, how much was seen and allowed, the topic of the message that was too much, when, and whether the device is held.
+- **One for each device or service and cause** until somebody closes it, not one for each message. Who closed it is recorded.
 - Services read alarms in the table `alarm`, or with `GET /alarms` (`observe`). They are also in the log, and counted in the statistics.
 - **The gateway doesn't call anybody.** The company's own alarm system does that, and should also notice when the gateway itself says nothing.
 - **The device should be told** that it is held (`register/ack` with `hold`): it then shuts its own gate, and its application goes to a safe state. The back end does it when it sees the alarm.
+
+## When a service sends too much
+
+A service with a bug, or one that is broken into, can send commands without end. A restart every minute stops a device as well as a hold does, and nobody sees a decision
+in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/main/docs/command-guide.md), as the real client's reference applications do.
+But a flood to the whole fleet can only be stopped before it leaves. So since 31 December 2026 the gateway limits what each service sends with two rights:
+
+| | To one device | To all devices together |
+|---|---|---|
+| **Commands** (`command`) | 10 at once, then one each second | 1,000 at once, then 100 each second |
+| **Orders for maintenance** (`maintain`): restarts, updates | 6 at once, then one each hour | 100 at once, then 10 each minute |
+
+- **What is too much isn't sent,** and `/publish` answers `too_many` for that message. The others of the call go on. Send it later, not at once.
+- **Somebody is told:** an open alarm names the service, and says which topic was the first to be refused. The causes are `commands` and `orders`, and with `_to_one` when it was too
+  much for one device. `seen` is how many the service would have needed at once, `allowed` how many it has. `down_too_many` in `/stats` counts the refused messages of each node.
+- **Each service has its own share,** also of what one device gets. So one that sends without end can't use up another's.
+- **What reaches no device doesn't count:** `offline`, `held`, `too_large` and `congested`. `unknown` does, as it may have arrived. A command sent again because no reply came counts too.
+  But of a call, the gateway tries only as many as the service may still send to all, before it knows which devices are there.
+- **Holding, shutting out and closing alarms have no limit.** The brakes always work.
+- **It holds no device and stops no service.** That is for a person: hold the fleet, or change the token.
+
+**An urgent stop needs a service of its own,** with its own token and numbers. It must reach every device at once, also when the usual service is the one that has gone wrong.
+[running.md](running.md#5-how-much-services-may-send) says how to give a service other numbers.
+
+**What has no limit:**
+
+| | Why |
+|---|---|
+| Configuration (`configure`) | Not decided yet. A device stores what it gets, so a flood wears out its memory |
+| Answers to registrations (`register`) | After an outage every device registers at once, and none may work before its answer |
+| Pieces of new software (`firmware`) | Each device asks for about 20 a second during an update |
+
+**What it doesn't do:**
+
+- **It doesn't know the people.** Each service must limit its users itself, as must the back end's portal.
+- **Each node counts by itself, in memory.** Through n nodes, a service can send up to n times as much to all devices. What one device gets is counted where it is connected, so the
+  other nodes give nothing more. But a restarted device may come back to another node, which counts from the beginning, and so does a restarted node. That is why the device has to count too.
+- **It doesn't look at the content.** Ten commands to open a valve are ten commands.
+
+**Why in the gateway,** and not only in each service: a service that is broken into would leave out its own limit. The numbers are in a table that no node and no service can change.
 
 ## What we considered instead
 
@@ -133,3 +176,5 @@ It can't know how large the disk is: watch that as well.
 
 On 26 December 2026: the layers and that the gateway holds a device by itself; kinds of devices from the beginning; and that it goes on holding when that hits the whole fleet.
 The other way was to only slow down then, which risks the disk. **The numbers are a first guess.** Compare them with what your devices really send.
+
+On 30 December 2026: the limits for services, and their numbers.

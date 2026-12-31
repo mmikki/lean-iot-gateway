@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 /// 256 random bits, in base64. Anything shorter was made by a person.
 const SHORTEST: usize = 43;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Right {
     Observe,
     Read,

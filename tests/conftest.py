@@ -29,6 +29,8 @@ with psycopg.connect(DB) as c:
     columns = "alarm_messages, alarm_bytes, alarm_s, alarm_day, slow_messages, slow_bytes, hold_s, hold_day, held_day, reconnects"
     c.execute(f"INSERT INTO kind SELECT 'usual', {columns} FROM kind WHERE kind = 'default'")
     c.execute(f"UPDATE kind SET ({columns}) = ({NO_LIMIT}) WHERE kind = 'default'")
+    # The same for the service `everything`. The others have what everybody gets: tests/test_sending.py.
+    c.execute("INSERT INTO sending_limit SELECT 'everything', what, 1e12, 1e-9, 1e12, 1e-9 FROM sending_limit")
 
 
 def wait_for(check, seconds=10, what="condition"):

@@ -40,6 +40,7 @@ the secrets and the other services too, and wait there for a token.
 | Connections that never show a token | `http_no_token` in `/stats` | Somebody tries the port, or tries to fill it |
 | A service with too many connections | `http_too_many` in `/stats` | It forgets to close them: a bug |
 | A service that sends or asks for too much at once | `http_waited` in `/stats`. `http_waited_in_vain`: calls that failed for it | [Large batches one after another](request-memory.md), or a bug |
+| A service that sends too many commands or orders | The [alarms](limits.md#when-a-service-sends-too-much) with a `service`, and `down_too_many` in `/stats` | A bug, or it is broken into. Or the fleet has grown, and the numbers haven't |
 | Much that waits for devices | `down_waiting_bytes` and `down_congested` in `/stats` | [Many devices don't read](slow-devices.md): a network that is away. Or a service that sends without waiting for replies |
 | Many releases or holds, or at an odd hour | [The record](running.md#who-decided-what) | A stolen token at work |
 | `these database users can stop the gateway` | A node's log, at its start | Somebody has made a database user [who shouldn't be there](service-access.md) |
