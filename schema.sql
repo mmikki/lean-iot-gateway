@@ -159,12 +159,26 @@ CREATE TABLE IF NOT EXISTS fleet (
 );
 INSERT INTO fleet DEFAULT VALUES ON CONFLICT DO NOTHING;
 
--- What somebody must look at. One for each device and cause, until it is closed.
+-- How much a service may send to the devices: docs/limits.md. So many at once, and one more every so many seconds: to one device, and to
+-- all of them. Each service has its own share. 'Infinity' at once: no limit. The tables' owner changes them, and the nodes follow within
+-- seconds. Where there is no number, nothing is sent.
+CREATE TABLE IF NOT EXISTS sending_limit (
+    service     text   NOT NULL,                -- its name in the file of tokens. Empty: each one without a row of its own
+    what        text   NOT NULL CHECK (what IN ('command', 'maintain')),            -- the right that the message needs
+    one_at_once float8 NOT NULL CHECK (one_at_once >= 1 AND one_at_once <> 'NaN'),
+    one_every_s float8 NOT NULL CHECK (one_every_s > 0 AND one_every_s <> 'NaN'),
+    all_at_once float8 NOT NULL CHECK (all_at_once >= 1 AND all_at_once <> 'NaN'),
+    all_every_s float8 NOT NULL CHECK (all_every_s > 0 AND all_every_s <> 'NaN'),
+    PRIMARY KEY (service, what)
+);
+INSERT INTO sending_limit VALUES ('', 'command', 10, 1, 1000, 0.01), ('', 'maintain', 6, 3600, 100, 6) ON CONFLICT DO NOTHING;
+
+-- What somebody must look at. One for each device or service and cause, until it is closed.
 -- While one with `held` is open, its device can't be released.
 CREATE TABLE IF NOT EXISTS alarm (
     id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     at        timestamptz NOT NULL DEFAULT now(),
-    client_id text        NOT NULL,             -- empty: the whole fleet
+    client_id text        NOT NULL,             -- empty: the whole fleet, or a service
     kind      text        NOT NULL,
     cause     text        NOT NULL,             -- docs/limits.md
     held      boolean     NOT NULL,             -- the gateway has held the device for it
@@ -174,7 +188,14 @@ CREATE TABLE IF NOT EXISTS alarm (
     closed_at timestamptz,
     closed_by text
 );
-CREATE UNIQUE INDEX IF NOT EXISTS alarm_open ON alarm (client_id, cause) WHERE closed_at IS NULL;
+-- The service that it is about, since 31 December 2026: empty for the others. As above, asked first.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.alarm'::regclass AND attname = 'service' AND NOT attisdropped) THEN
+        ALTER TABLE public.alarm ADD COLUMN service text NOT NULL DEFAULT '';
+        DROP INDEX IF EXISTS public.alarm_open;                 -- it didn't tell the services apart
+    END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS alarm_open ON alarm (client_id, cause, service) WHERE closed_at IS NULL;
 CREATE INDEX IF NOT EXISTS alarm_held ON alarm (at) WHERE held;
 
 -- Who released, held, shut out or let in which device. The caller is a service: it knows which person asked.
@@ -218,6 +239,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON node, session TO lean_gateway;
 GRANT SELECT, INSERT, DELETE ON released, blocked TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE (closed_at, closed_by) ON alarm TO lean_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_kind TO lean_gateway;
-GRANT SELECT ON kind, fleet, retention TO lean_gateway;         -- a node can't raise a limit
+GRANT SELECT ON kind, fleet, retention, sending_limit TO lean_gateway;      -- a node can't raise a limit
 GRANT SELECT, INSERT ON decision TO lean_gateway;               -- it can add to the record, not change it
 GRANT EXECUTE ON FUNCTION message_days() TO lean_gateway;

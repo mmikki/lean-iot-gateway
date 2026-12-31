@@ -4,7 +4,7 @@ use crate::access::{Right, parse};
 use crate::codec::{Error::Malformed, *};
 use crate::door::{Door, Newcomer};
 use crate::https::{Connection, Connections, EACH_SERVICE, FOR_A_SERVICE, FOR_THE_NODES, STRANGERS};
-use crate::limits::{self, Cause, Limits, Meter, Sent};
+use crate::limits::{self, Cause, Limits, Meter, Sending, Sent, Share};
 use crate::tls;
 use bytes::{Bytes, BytesMut};
 use serde_json::{Value, json};
@@ -613,4 +613,81 @@ async fn without_a_rate_there_is_no_line() {
     let door = Door::new(1000, 0);
     let n = door.enter([10, 0, 0, 1].into());
     assert!(tokio::time::timeout(Duration::ZERO, door.turn(&n)).await.is_ok());
+}
+
+/// With numbers for everybody, and of its own for the service `stop`.
+fn sending() -> Sending {
+    let share = |at_once, every_s| Share { at_once, every_s };
+    let mut s = Sending::default();
+    s.set(
+        [
+            (("".into(), Right::Command), [share(10.0, 1.0), share(1000.0, 0.01)]),
+            (("".into(), Right::Maintain), [share(6.0, 3600.0), share(100.0, 6.0)]),
+            (("stop".into(), Right::Command), [share(2.0, 1.0), share(f64::INFINITY, 1.0)]),
+        ]
+        .into(),
+    );
+    s
+}
+
+#[test]
+fn a_service_sends_its_share_and_then_slowly() {
+    let (mut s, start) = (sending(), Instant::now());
+    let mut many = |service: &str, right, client: &str, after: f64| {
+        (0..5000).filter(|_| s.take(service, right, client, start + Duration::from_secs_f64(after))).count()
+    };
+    assert_eq!([many("a", Right::Command, "d1", 0.0), many("a", Right::Command, "d1", 0.0)], [10, 0]);
+    assert_eq!([many("a", Right::Command, "d2", 0.0), many("b", Right::Command, "d1", 0.0)], [10, 10]); // each its own
+    assert_eq!([many("a", Right::Command, "d1", 0.9), many("a", Right::Command, "d1", 1.1)], [0, 1]);
+    assert_eq!([many("a", Right::Command, "d1", 5.2), many("a", Right::Command, "d1", 1e6)], [4, 10]); // never more than that
+    assert_eq!([many("a", Right::Maintain, "d1", 1e6), many("a", Right::Maintain, "d1", 1e6 + 7201.0)], [6, 2]);
+    assert_eq!([many("a", Right::Command, "", 0.0), many("a", Right::Command, "", 1.0)], [1000, 100]);
+    assert_eq!([many("stop", Right::Command, "d1", 0.0), many("stop", Right::Command, "", 0.0)], [2, 5000]);
+    assert_eq!(many("stop", Right::Maintain, "d1", 0.0), 6); // where it has none of its own, everybody's
+    assert_eq!(many("a", Right::Configure, "d1", 0.0), 0); // no number, nothing
+}
+
+#[test]
+fn what_reached_no_device_is_given_back() {
+    let (mut s, now) = (sending(), Instant::now());
+    for _ in 0..100 {
+        assert!(s.take("a", Right::Command, "d", now));
+        s.give_back("a", Right::Command, "d");
+    }
+    s.give_back("a", Right::Command, "d"); // once too often is no way to more
+    assert_eq!((0..20).filter(|_| s.take("a", Right::Command, "d", now)).count(), 10);
+}
+
+/// Or a node would remember every device that it ever had.
+#[test]
+fn a_full_share_is_forgotten() {
+    let (mut s, start) = (sending(), Instant::now());
+    for d in 0..100 {
+        assert!(s.take("a", Right::Command, &d.to_string(), start) && s.take("a", Right::Maintain, &d.to_string(), start));
+    }
+    assert!(s.take("stop", Right::Command, "", start)); // it has no limit, so there is nothing to remember
+    assert_eq!(s.forget(start), 200);
+    assert_eq!(s.forget(start + Duration::from_secs(2)), 100);
+    assert_eq!(s.forget(start + Duration::from_secs(3601)), 0);
+}
+
+#[test]
+fn a_service_that_goes_on_is_one_alarm_in_a_while() {
+    let (mut s, start) = (sending(), Instant::now());
+    let told = (0..60).filter(|&t| s.tell("a", Cause::Commands, start + Duration::from_secs(t))).count();
+    assert_eq!(told, 6);
+    assert!(s.tell("a", Cause::Orders, start) && s.tell("b", Cause::Commands, start));
+}
+
+#[test]
+fn what_is_counted() {
+    let of = |topic: &str| limits::counted(&format!("c2d/SN-1/{topic}"));
+    for (topic, right) in
+        [("cmd", Right::Command), ("actuators/1", Right::Command), ("maint", Right::Maintain), ("maint/x", Right::Maintain)]
+    {
+        assert_eq!(of(topic), Some(right), "{topic}");
+    }
+    for topic in ["cfg/change", "config/x", "register/ack", "fw/1/A/0"] {
+        assert_eq!(of(topic), None, "{topic}");
+    }
 }

@@ -17,7 +17,10 @@ from conftest import ACCESS, DB, Gateway, Raw, wait_for
 
 ALL = {"content_type": "application/cbor", "text": True, "expires_s": 3600}
 WRITTEN = b"\1\1\2\0\0\x0e\x10\3" + m.string("application/cbor")
-BEFORE_WILLS = "".join(f"ALTER TABLE session DROP COLUMN will_{c};" for c in ("topic", "payload", "content_type", "is_text", "expires_s", "always"))
+BEFORE_SENDING = ("DROP TABLE sending_limit; ALTER TABLE alarm DROP COLUMN service; "
+                  "CREATE UNIQUE INDEX alarm_open ON alarm (client_id, cause) WHERE closed_at IS NULL;")
+WILL = ("topic", "payload", "content_type", "is_text", "expires_s", "always")
+BEFORE_WILLS = BEFORE_SENDING + "".join(f"ALTER TABLE session DROP COLUMN will_{c};" for c in WILL)
 BEFORE_PROPERTIES = BEFORE_WILLS + "ALTER TABLE message DROP COLUMN content_type, DROP COLUMN is_text, DROP COLUMN expires_s"
 
 
@@ -145,9 +148,9 @@ def test_to_a_node_from_before(nodes, db):
         server.shutdown()
 
 
-@pytest.mark.parametrize("old", [BEFORE_PROPERTIES, BEFORE_WILLS])
+@pytest.mark.parametrize("old", [BEFORE_PROPERTIES, BEFORE_WILLS, BEFORE_SENDING])
 def test_tables_from_before(nodes, tmp_path, old):
-    """A node waits for them to be updated, and takes no device meanwhile. Nothing that was stored is lost."""
+    """A node waits for them to be updated, and takes no device meanwhile. Nothing that was stored is lost, and an open alarm stays."""
     admin = psycopg.connect(DB, autocommit=True)
     admin.execute("DROP DATABASE IF EXISTS earlier")
     admin.execute("CREATE DATABASE earlier")
@@ -160,6 +163,8 @@ def test_tables_from_before(nodes, tmp_path, old):
         db.execute(old)
         db.execute("INSERT INTO message (client_id, topic, payload, received_at) VALUES ('before', 'd2c/before/x', 'x', now())")
         db.execute("INSERT INTO released (client_id) VALUES ('after')")
+        alarm = "INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic) VALUES ('before', 'default', 'rate', false, 1, 1, '')"
+        db.execute(alarm)
         env = {**os.environ, "DB": os.environ["NODE_DB"].replace("dbname=postgres", "dbname=earlier"), "MQTT_PORT": "18834", "HTTP_PORT": "18084",
                "INSECURE": "yes", "TOKENS": f"{ACCESS}/tokens", "NODE_TOKEN": f"{ACCESS}/node"}
         with (tmp_path / "log").open("w+") as log:
@@ -176,6 +181,12 @@ def test_tables_from_before(nodes, tmp_path, old):
                 send(Raw(18834, "after"), "d2c/after/x", WRITTEN)
                 got = wait_for(lambda: len(x := g.get("/inbox")["messages"]) == 2 and x, what="both messages")
                 assert [(x["client"], said(x)) for x in got] == [("before", {}), ("after", ALL)]
+                assert [(a["client"], a["service"]) for a in g.get("/alarms")] == [("before", None)]
+                with pytest.raises(psycopg.errors.UniqueViolation):
+                    db.execute(alarm)                       # as a node from before does it: still one for each cause
+                for service in ("one", "another"):              # and one for each service
+                    db.execute("INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic, service) "
+                               "VALUES ('', '', 'commands', false, 1, 1, '', %s)", (service,))
             finally:
                 p.terminate()
                 p.wait(15)

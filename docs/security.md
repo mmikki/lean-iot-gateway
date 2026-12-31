@@ -174,8 +174,8 @@ The honest test of the design: the attacker has everything that this part has.
 |---|---|---|---|
 | **One device** | Lie about its own state | Be, read or command another | Shut it out |
 | **Device service** | Send wrong settings to the fleet, read registrations and settings | Send commands or updates, release | Hold the fleet, change the token, send the right settings, release in batches |
-| **Commands** | Command every released device | Reach a held one, change settings or software | **Hold the fleet: it stops at once** (within about 2 seconds) |
-| **Maintenance** | Restart devices, order an update again and again | Install software that isn't signed | Change the token |
+| **Commands** | Command every released device, [so many at once and then slowly](limits.md#when-a-service-sends-too-much) | Reach a held one, change settings or software | **Hold the fleet: it stops at once** (within about 2 seconds) |
+| **Maintenance** | Restart devices and order updates, [a few each](limits.md#when-a-service-sends-too-much), and 100 devices at once and then 10 each minute | Install software that isn't signed | Change the token |
 | **Monitoring** | Hold or shut out the whole fleet | Make a device do anything | Change the token, release in batches |
 | **Release service** | Undo holds | Command, or change anything | Change the token, hold again |
 | **Portal** | Act as any person who may use it | Get round the second person, if the release service checks the two sign-ons itself | Close it. The services go on |
@@ -209,6 +209,7 @@ signed software, settings within bounds, always a way back. **That is why the de
 | **S16** | A limit on the memory that a service's requests and answers take | Built and tested ([how](request-memory.md)). Each service has 16 MB at once, and what is more waits. What waits for slow devices is S17 |
 | **S17** | A limit on the memory for what waits for devices that don't read | Built and tested ([how](slow-devices.md)). Each device has 8 KB of its own, and all share 64 MB for more. One that takes no answers isn't read any further, so one stolen certificate can't fill a node |
 | **S18** | A service that is broken into can't stop the others, or the gateway | Built and tested ([how](service-access.md)). Services have no database user, as even one that may only read could stop everything. Each reads through the gateway what its rights allow |
+| **S19** | A limit on the commands and orders that each service sends, to one device and to all | Built and tested ([how](limits.md#when-a-service-sends-too-much)). An alarm names the service. Each node counts by itself. Not yet for configuration |
 
 [running.md](running.md) says how to make the tokens, the certificates and the nodes' database user.
 

@@ -132,7 +132,34 @@ curl --cacert internal-ca.pem -H @header "https://node1.internal:8080/decisions?
 The oldest come first. Go on after the last `id`. **What is new appears after 10 seconds:** then nothing with a lower `id` can still come. Copy the record to a place that the nodes can't write to.
 Whoever breaks into a node can't change it, but can add to it.
 
-## 5. Changing a token or a certificate
+## 5. How much services may send
+
+[limits.md](limits.md#when-a-service-sends-too-much) says what happens to a service that sends too many commands or orders. The numbers are in the table `sending_limit`: so many at once,
+and one more every so many seconds, to one device and to all of them. The row with an empty name is for each service without one of its own. Only the tables' owner can change them, and the
+nodes follow within seconds. **Look at them before the first start,** and compare them with what your services send on their busiest day:
+
+```sql
+UPDATE sending_limit SET all_at_once = 5000, all_every_s = 0.002 WHERE service = '' AND what = 'command';       -- 500 each second to all devices
+INSERT INTO sending_limit (service, what, one_at_once, one_every_s, all_at_once, all_every_s)
+    VALUES ('urgent-stop', 'command', 10, 1, 'Infinity', 1);                        -- by its name in the file of tokens. To all of them: no limit
+```
+
+**Give an urgent stop a service and a token of its own,** kept away from the usual one. Whoever has that token can command the whole fleet at once. So let its service do nothing else, and
+tell somebody each time it is used: the gateway doesn't.
+
+`POST /publish` answers for each message, in their order:
+
+| Answer | Means |
+|---|---|
+| `sent` | It is on its way. That doesn't say that it arrived: expect a reply |
+| `offline` | The device isn't connected |
+| `held` | The device isn't released, and this isn't for a held one |
+| `too_many` | The service has sent its share. Send it again later, more slowly |
+| `congested` | Too much waits for [this device](slow-devices.md) already |
+| `too_large` | The device doesn't take messages of this size |
+| `unknown` | Its node didn't answer, so it may have arrived |
+
+## 6. Changing a token or a certificate
 
 Nothing stops, and no device is disconnected. After each change of a file, send the gateway the signal `SIGHUP`. If the file has a mistake, the
 gateway keeps the old one and writes why to its log.

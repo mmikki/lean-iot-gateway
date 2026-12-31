@@ -1,12 +1,12 @@
 //! One gateway node: its devices, and the ways to the database and the other
 //! nodes.
 
-use crate::access::Access;
+use crate::access::{Access, Right};
 use crate::codec::{About, LONGEST_TYPE, Publish};
 use crate::device::{Device, SHARED};
 use crate::door::Door;
 use crate::https::Connections;
-use crate::limits::{self, Alarm, Limits, Meter, Sent};
+use crate::limits::{self, Alarm, Limits, Meter, Sending, Sent};
 use crate::store::{Lost, Raised, Registered, Result, Store, until_done, why};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -79,6 +79,7 @@ enum Passed<'a> {
 pub struct Arrived(pub String, pub String, pub String, #[serde(default)] pub About);
 
 pub type Outcome = Cow<'static, str>;
+const TOO_MANY: Outcome = Cow::Borrowed("too_many"); // the service has sent its share
 
 #[derive(Default)]
 struct State {
@@ -123,6 +124,8 @@ pub struct Node {
     pub connections: Connections, // of services and other nodes
     http: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     state: Mutex<State>,
+    /// Never locked while `state` is, nor the other way round.
+    sending: Mutex<Sending>,
     buffer: Arc<Semaphore>, // bytes free for messages that wait for the database
     buffer_size: usize,
     pub down: Arc<Semaphore>, // bytes free for messages that wait for devices
@@ -161,6 +164,7 @@ impl Node {
             connections: Connections::default(),
             http,
             state,
+            sending: Mutex::default(),
             buffer,
             buffer_size,
             down: Arc::new(Semaphore::new(SHARED)),
@@ -175,6 +179,8 @@ impl Node {
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
         self.state().kinds = self.store.kinds().await?;
+        let shares = self.store.shares().await?;
+        self.sending().set(shares);
         self.store.join(self.id, &self.url).await?;
         tokio::spawn(self.clone().storing());
         tokio::spawn(self.clone().asking());
@@ -205,6 +211,10 @@ impl Node {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
+    }
+
+    fn sending(&self) -> MutexGuard<'_, Sending> {
+        self.sending.lock().unwrap()
     }
 
     pub fn count(&self, what: &'static str, by: usize) {
@@ -407,7 +417,7 @@ impl Node {
     fn raise(&self, d: &Device, limits: &Limits, topic: &str, alarms: impl IntoIterator<Item = Alarm>) {
         for alarm in alarms {
             let (client, kind, topic) = (d.client_id().into(), limits.kind.clone(), topic.chars().take(200).collect());
-            self.state().alarms.push(Raised { client, kind, topic, alarm });
+            self.state().alarms.push(Raised { client, service: String::new(), kind, topic, alarm });
             self.wake_alarms.notify_one();
         }
     }
@@ -432,9 +442,10 @@ impl Node {
                 }
             }
             for i in new {
-                let Raised { client, kind, topic, alarm: Alarm { cause, seen, allowed } } = &batch[i];
+                let Raised { client, service, kind, topic, alarm: Alarm { cause, seen, allowed } } = &batch[i];
                 let held = if cause.holds() { ", held" } else { "" };
-                eprintln!("alarm: {client} ({kind}): {}, {seen:.0} instead of {allowed:.0}, topic {topic:?}{held}", cause.name());
+                let who = if service.is_empty() { format!("{client} ({kind})") } else { format!("the service {service}") };
+                eprintln!("alarm: {who}: {}, {seen:.0} instead of {allowed:.0}, topic {topic:?}{held}", cause.name());
                 self.count("alarms", 1);
                 self.count("alarms_held", cause.holds() as usize);
             }
@@ -458,6 +469,7 @@ impl Node {
             self.watch().await;
             let today = today();
             self.state().meters.retain(|_, m| Arc::strong_count(m) > 1 || m.lock().unwrap().day == today);
+            self.sending().forget(Instant::now());
             sleep(Duration::from_secs(60)).await;
         }
     }
@@ -640,6 +652,8 @@ impl Node {
         }
         let kinds = self.store.kinds().await?;
         self.state().kinds = kinds;
+        let shares = self.store.shares().await?;
+        self.sending().set(shares);
         for (epoch, released, kind) in self.store.released_on(self.id).await? {
             let device = self.state().epochs.get(&epoch).cloned();
             if let (Some(d), Some(limits)) = (device, self.limits(kind.as_ref())) {
@@ -659,12 +673,63 @@ impl Node {
 
     // To the devices
 
-    /// Sends each message through the node that has the client.
-    pub async fn publish(&self, messages: Vec<Down>) -> Result<Vec<Outcome>> {
-        let mut results = self.deliver(&messages).await?;
+    /// Whether the service may send this one too: to all devices, or to this one. What has no limit it may.
+    fn take(&self, service: &str, m: &Down, to_one: bool) -> bool {
+        let to = if to_one { &m.client } else { "" };
+        limits::counted(&m.topic).is_none_or(|right| self.sending().take(service, right, to, Instant::now()))
+    }
+
+    /// It reached no device.
+    fn give_back(&self, service: &str, m: &Down, to_one: bool) {
+        if let Some(right) = limits::counted(&m.topic) {
+            self.sending().give_back(service, right, if to_one { &m.client } else { "" });
+        }
+    }
+
+    /// The service has sent more than it may, so somebody must look at it.
+    fn too_many(&self, service: &str, refused: &[&Down], to_one: bool) {
+        self.count("down_too_many", refused.len());
+        for right in [Right::Command, Right::Maintain] {
+            let of_this = || refused.iter().filter(|m| limits::counted(&m.topic) == Some(right));
+            let Some(first) = of_this().next() else { continue };
+            let (to, cause) = (if to_one { first.client.as_str() } else { "" }, limits::too_many(right, to_one));
+            let allowed = {
+                let mut sending = self.sending();
+                if !sending.tell(service, cause, Instant::now()) {
+                    continue;
+                }
+                sending.share(service, right, to).at_once
+            };
+            let more = of_this().filter(|m| !to_one || m.client == first.client).count();
+            let alarm = Alarm { cause, seen: allowed + more as f64, allowed };
+            let (service, topic) = (service.into(), first.topic.chars().take(200).collect());
+            self.state().alarms.push(Raised { client: String::new(), service, kind: String::new(), topic, alarm });
+            self.wake_alarms.notify_one();
+        }
+    }
+
+    /// Sends each message through the node that has the client. `service`: whose they are, as it has only its share (docs/limits.md).
+    pub async fn publish(&self, service: &str, messages: Vec<Down>) -> Result<Vec<Outcome>> {
+        let may: Vec<bool> = messages.iter().map(|m| self.take(service, m, false)).collect();
+        let refused: Vec<&Down> = messages.iter().zip(&may).filter(|(_, may)| !**may).map(|(m, _)| m).collect();
+        self.too_many(service, &refused, false);
+        let messages: Vec<Down> = messages.into_iter().zip(&may).filter(|(_, may)| **may).map(|(m, _)| m).collect();
+        let mut results: Vec<Outcome> = vec!["offline".into(); messages.len()];
+        let done = self.pass_on(service, &messages, &mut results).await;
+        // One whose fate is unknown may have arrived, so it counts.
+        let in_vain = messages.iter().zip(&results).filter(|(_, r)| *r != "sent" && *r != "unknown");
+        in_vain.for_each(|(m, _)| self.give_back(service, m, false));
+        done?;
+        let mut results = results.into_iter();
+        Ok(may.iter().map(|may| if *may { results.next().expect("one for each") } else { TOO_MANY }).collect())
+    }
+
+    /// After an error too, `results` says which were sent.
+    async fn pass_on(&self, service: &str, messages: &[Down], results: &mut Vec<Outcome>) -> Result<()> {
+        *results = self.deliver(service, messages).await?;
         let elsewhere: Vec<usize> = (0..messages.len()).filter(|&i| results[i] == "offline").collect();
         if elsewhere.is_empty() {
-            return Ok(results);
+            return Ok(());
         }
         let clients: Vec<&str> = elsewhere.iter().map(|&i| messages[i].client.as_str()).collect();
         let owners = self.store.owners(&clients).await?;
@@ -690,7 +755,7 @@ impl Node {
                 }
             };
             let body: Vec<_> = indexes.iter().map(pass).collect();
-            (self.tell::<Vec<String>>(url, "deliver", &body).await, indexes)
+            (self.tell::<Vec<String>>(url, &format!("deliver?service={service}"), &body).await, indexes)
         }))
         .await;
         for (answer, indexes) in answers {
@@ -700,11 +765,11 @@ impl Node {
                 results[i] = r.into();
             }
         }
-        Ok(results)
+        Ok(())
     }
 
     /// Decides about all of them before it sends the first: an error means that nothing was sent.
-    pub async fn deliver(&self, messages: &[Down]) -> Result<Vec<Outcome>> {
+    pub async fn deliver(&self, service: &str, messages: &[Down]) -> Result<Vec<Outcome>> {
         let targets: Vec<_> = {
             let s = self.state();
             messages.iter().map(|m| s.devices.get(&m.client).filter(|d| !d.closed()).cloned()).collect()
@@ -721,15 +786,27 @@ impl Node {
             let released = self.store.released(&doubtful).await?; // the database's word, as in storing()
             held.extend(doubtful.into_iter().filter(|&id| !released.contains(id)));
         }
+        let mut refused = Vec::new();
         let results: Vec<Outcome> = messages
             .iter()
             .zip(targets)
             .map(|(m, d)| match d {
                 None => "offline".into(),
                 Some(_) if held.contains(m.client.as_str()) && needs_release(m) => "held".into(),
-                Some(d) => d.send(&m.topic, &m.about, &m.payload).into(),
+                Some(_) if !self.take(service, m, true) => {
+                    refused.push(m);
+                    TOO_MANY
+                }
+                Some(d) => {
+                    let outcome = d.send(&m.topic, &m.about, &m.payload);
+                    if outcome != "sent" {
+                        self.give_back(service, m, true);
+                    }
+                    outcome.into()
+                }
             })
             .collect();
+        self.too_many(service, &refused, true);
         self.count("down_sent", results.iter().filter(|r| *r == "sent").count());
         self.count("down_held", results.iter().filter(|r| *r == "held").count());
         self.count("down_congested", results.iter().filter(|r| *r == "congested").count());

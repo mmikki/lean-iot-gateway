@@ -13,6 +13,13 @@ tested with.
 
 ## [Unreleased]
 
+- What each service sends with the rights `command` and `maintain` is limited, to one
+  device and to all of them. `/publish` answers `too_many` for what is over, and an
+  alarm names the service: `/alarms` has a new field `service`. The numbers are in the
+  new table `sending_limit`. **Before you update, compare them with what your services
+  send** ([docs/limits.md](docs/limits.md#when-a-service-sends-too-much)), and **run
+  `create-tables` before you update the nodes:** a new node doesn't start with the
+  old tables. A service for an urgent stop needs a token and numbers of its own.
 - Devices get TLS records of at most 2 KB, so a client built with small records
   (`IOTC_TLS_SMALL_RECORDS`) can be used. Before, it lost its connection when more
   than 4 KB was sent to it at once. If the server's certificates take more than

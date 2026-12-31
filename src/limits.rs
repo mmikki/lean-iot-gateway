@@ -1,7 +1,9 @@
 //! What a device may do before the back end has released it: register, and take its configuration, its
 //! maintenance and its firmware, as in lean-c-iot-client's cloud guide, section 2. And report how it is.
-//! And how much any device may send: docs/limits.md.
+//! And how much any device may send, and any service to the devices: docs/limits.md.
 
+use crate::access::Right;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// A topic without its d2c/{serial}/ or c2d/{serial}/.
@@ -35,7 +37,7 @@ pub struct Limits {
     pub reconnects: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cause {
     Rate,       // more than expected, minute after minute
     Day,        // more than expected in a day
@@ -43,6 +45,11 @@ pub enum Cause {
     HeldFlood,  // held, and it floods what a held device may send
     Flood,      // slowed down, and it doesn't stop
     DayFlood,   // far too much in a day
+    // About a service: it sends more than it may, to all devices together or to one
+    Commands,
+    CommandsToOne,
+    Orders,
+    OrdersToOne,
 }
 use Cause::*;
 
@@ -55,6 +62,10 @@ impl Cause {
             HeldFlood => "held_flood",
             Flood => "flood",
             DayFlood => "day_flood",
+            Commands => "commands",
+            CommandsToOne => "commands_to_one",
+            Orders => "orders",
+            OrdersToOne => "orders_to_one",
         }
     }
 
@@ -205,5 +216,102 @@ impl Meter {
             }
         }
         v
+    }
+}
+
+/// The right that a message to a device needs, if it is of those that are counted: a command, or an order for maintenance. Not the others,
+/// and why: docs/limits.md.
+pub fn counted(topic: &str) -> Option<Right> {
+    Some(Right::to_send(below(topic))).filter(|r| matches!(r, Right::Command | Right::Maintain))
+}
+
+/// The alarm when a service sends more of these than it may.
+pub fn too_many(right: Right, to_one: bool) -> Cause {
+    match (right, to_one) {
+        (Right::Maintain, false) => Orders,
+        (Right::Maintain, true) => OrdersToOne,
+        (_, false) => Commands,
+        (_, true) => CommandsToOne,
+    }
+}
+
+/// So many at once, and one more every so many seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Share {
+    pub at_once: f64,
+    pub every_s: f64,
+}
+
+/// For each service and right, to one device and to all of them. The table `sending_limit` in schema.sql.
+pub type Shares = HashMap<(String, Right), [Share; 2]>;
+
+const AGAIN: Duration = Duration::from_secs(10); // a service that goes on is no news before that
+
+/// What each service may still send, as this node counts it. It outlives the devices' connections: a restart ends just that.
+#[derive(Default)]
+pub struct Sending {
+    shares: Shares,
+    left: HashMap<(String, Right, String), (Instant, f64)>, // the last name is the device's, or empty for all of them
+    told: HashMap<(String, Cause), Instant>,
+}
+
+/// Without a number of its own, a service has everybody's. Without that, nothing.
+fn share(shares: &Shares, service: &str, right: Right, client: &str) -> Share {
+    let find = |name: &str| shares.get(&(name.into(), right));
+    find(service).or_else(|| find("")).map_or(Share { at_once: 0.0, every_s: 1.0 }, |both| both[client.is_empty() as usize])
+}
+
+impl Share {
+    fn left(&self, (at, left): (Instant, f64), now: Instant) -> f64 {
+        (left + (now - at).as_secs_f64() / self.every_s).min(self.at_once)
+    }
+}
+
+impl Sending {
+    pub fn set(&mut self, shares: Shares) {
+        self.shares = shares;
+    }
+
+    pub fn share(&self, service: &str, right: Right, client: &str) -> Share {
+        share(&self.shares, service, right, client)
+    }
+
+    /// Whether the service may send one more to this device, or to all of them if it is empty.
+    pub fn take(&mut self, service: &str, right: Right, client: &str, now: Instant) -> bool {
+        let share = self.share(service, right, client);
+        if share.at_once == f64::INFINITY {
+            return true; // nothing to remember
+        }
+        let entry = self.left.entry((service.into(), right, client.into())).or_insert((now, f64::MAX));
+        *entry = (now, share.left(*entry, now));
+        let may = entry.1 >= 1.0;
+        entry.1 -= may as u8 as f64;
+        may
+    }
+
+    /// It reached no device.
+    pub fn give_back(&mut self, service: &str, right: Right, client: &str) {
+        if let Some((_, left)) = self.left.get_mut(&(service.into(), right, client.into())) {
+            *left += 1.0;
+        }
+    }
+
+    /// Whether to raise this alarm: not at each call of a service that goes on and on.
+    pub fn tell(&mut self, service: &str, cause: Cause, now: Instant) -> bool {
+        let new = self.told.get(&(service.into(), cause)).is_none_or(|&t| now - t >= AGAIN);
+        if new {
+            self.told.insert((service.into(), cause), now);
+        }
+        new
+    }
+
+    /// Those that have all of their share again are like new ones. Returns how many are left.
+    pub fn forget(&mut self, now: Instant) -> usize {
+        let shares = &self.shares;
+        self.left.retain(|(service, right, client), entry| {
+            let share = share(shares, service, *right, client);
+            share.left(*entry, now) < share.at_once
+        });
+        self.left.len()
     }
 }

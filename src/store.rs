@@ -1,8 +1,9 @@
 //! PostgreSQL: the messages, and the directory of who is connected where.
 //! The tables are in schema.sql.
 
+use crate::access::Right;
 use crate::codec::{About, Will};
-use crate::limits::{self, Alarm, Limits};
+use crate::limits::{self, Alarm, Limits, Share, Shares};
 use crate::node::Message;
 use bytes::Bytes;
 use deadpool_postgres::{Manager, Object, Pool, Transaction};
@@ -81,9 +82,10 @@ pub struct Inbox {
     pub ahead: bool,  // the place is from another database
 }
 
-/// An alarm about one device.
+/// An alarm about one device, or about a service.
 pub struct Raised {
     pub client: String,
+    pub service: String,
     pub kind: String,
     pub topic: String,
     pub alarm: Alarm,
@@ -227,9 +229,8 @@ impl Store {
 
     /// Whether this user owns them. An error if they are missing, or older than this program: then no message could be stored.
     async fn looks_at_the_tables(&self) -> Result<bool> {
-        let sql = "SELECT pg_has_role(relowner, 'USAGE'), EXISTS (SELECT 1 FROM pg_attribute
-                WHERE attrelid = 'session'::regclass AND attname = 'will_always' AND NOT attisdropped)
-            FROM pg_class WHERE oid = 'decision'::regclass";
+        let sql = "SELECT pg_has_role(relowner, 'USAGE'), to_regclass('sending_limit') IS NOT NULL
+            FROM pg_class WHERE oid = 'decision'::regclass"; // the newest of them: they are made in one step
         let row = once!(self, |c| c.query_one(sql, &[]).await?)?;
         if row.get(1) { Ok(row.get(0)) } else { Err("its tables are from an older version".into()) }
     }
@@ -565,6 +566,14 @@ impl Store {
         Ok(rows.iter().map(|r| (r.get(0), Arc::new(limits(r)))).collect())
     }
 
+    pub async fn shares(&self) -> Result<Shares> {
+        let sql = "SELECT service, what, one_at_once, one_every_s, all_at_once, all_every_s FROM sending_limit";
+        let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[]).await?)?;
+        let share = |r: &Row, i| Share { at_once: r.get(i), every_s: r.get(i + 1) };
+        let right = |what: &str| if what == "command" { Right::Command } else { Right::Maintain };
+        Ok(rows.iter().map(|r| ((r.get(0), right(r.get(1))), [share(r, 2), share(r, 4)])).collect())
+    }
+
     /// False if there is no such kind. Recorded, as it may allow a device more.
     pub async fn set_kind(&self, caller: &str, client: &str, kind: &str) -> Result<bool> {
         transaction!(self, |t| {
@@ -590,11 +599,11 @@ impl Store {
             let mut new = Vec::new();
             for (i, a) in alarms.iter().enumerate() {
                 let (cause, held) = (a.alarm.cause.name(), a.alarm.cause.holds());
-                let sql = "WITH new AS (INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING client_id, cause, held),
+                let sql = "WITH new AS (INSERT INTO alarm (client_id, kind, cause, held, seen, allowed, topic, service)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING client_id, cause, held),
                     done AS (INSERT INTO decision (caller, what, client_id) SELECT '(gateway)', 'hold: ' || cause, client_id FROM new WHERE held)
                     SELECT 1 FROM new";
-                let args: Args = &[&a.client, &a.kind, &cause, &held, &a.alarm.seen, &a.alarm.allowed, &a.topic];
+                let args: Args = &[&a.client, &a.kind, &cause, &held, &a.alarm.seen, &a.alarm.allowed, &a.topic, &a.service];
                 if !query(&t, sql, args).await?.is_empty() {
                     new.push(i);
                 }
@@ -625,11 +634,11 @@ impl Store {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
-    /// The open alarms, as JSON: those for the whole fleet first, then the newest.
+    /// The open alarms, as JSON: those for the whole fleet and about services first, then the newest.
     pub async fn alarms(&self, limit: i64) -> Result<Vec<String>> {
         let sql = "SELECT json_build_object('id', id, 'at', to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
             'client', nullif(client_id, ''), 'kind', nullif(kind, ''), 'cause', cause, 'held', held, 'seen', seen, 'allowed', allowed,
-            'topic', nullif(topic, ''))::text FROM alarm WHERE closed_at IS NULL ORDER BY client_id = '' DESC, id DESC LIMIT $1";
+            'topic', nullif(topic, ''), 'service', nullif(service, ''))::text FROM alarm WHERE closed_at IS NULL ORDER BY client_id = '' DESC, id DESC LIMIT $1";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&limit]).await?)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
@@ -637,8 +646,8 @@ impl Store {
     /// Returns those that were open. It doesn't release anybody.
     pub async fn close_alarms(&self, caller: &str, ids: &[i64]) -> Result<HashSet<i64>> {
         let sql = "WITH closed AS (UPDATE alarm SET closed_at = now(), closed_by = $1 WHERE id = ANY($2) AND closed_at IS NULL
-                RETURNING id, client_id, cause),
-            done AS (INSERT INTO decision (caller, what, client_id) SELECT $1, 'close: ' || cause, client_id FROM closed)
+                RETURNING id, client_id, cause || coalesce(' of ' || nullif(service, ''), '') AS what),
+            done AS (INSERT INTO decision (caller, what, client_id) SELECT $1, 'close: ' || what, client_id FROM closed)
             SELECT id FROM closed";
         let rows = once!(self, |c| c.query(&c.prepare_cached(sql).await?, &[&caller, &ids]).await?)?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
