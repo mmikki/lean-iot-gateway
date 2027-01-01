@@ -120,7 +120,7 @@ It can't know how large the disk is: watch that as well.
 ## When a service sends too much
 
 A service with a bug, or one that is broken into, can send commands without end. A restart every minute stops a device as well as a hold does, and nobody sees a decision
-in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/command-guide.md), as the client's reference applications do since release 0.10.0.
+in the record. A device should limit [what it obeys](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/command-guide.md), as the client's reference applications do since release 0.10.0.
 But a flood to the whole fleet can only be stopped before it leaves. So since 31 December 2026 the gateway limits what each service sends with three rights:
 
 | | To one device | To all devices together |
@@ -152,7 +152,7 @@ But a flood to the whole fleet can only be stopped before it leaves. So since 31
 
 ### Changes of the configuration
 
-Each change is written to the device's flash. At 10 a second, one page of it is worn out in [about a day](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/api-design.md)
+Each change is written to the device's flash. At 10 a second, one page of it is worn out in [about a day](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/api-design.md)
 (section 62.1). And somebody who may change the configuration can give the whole fleet a wrong one.
 
 - **The device protects itself since release 0.11.0:** it takes 20 changes of a domain at once, and then one each 10 minutes. [What a back end must do about that](compatibility.md#what-the-back-end-must-do-itself).

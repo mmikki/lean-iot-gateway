@@ -22,7 +22,7 @@ Measured on a laptop on 28 December 2026. Repeated, the figures differ by about 
 | Asks for a device's last 1,000 messages, small ones | 0.35 MB | 2 MB | 7 MB |
 | **Asks for the last 1,000, of 125 KB each** | 167 MB | **434 MB** | **1,853 MB,** with six |
 
-- **What services really need is small.** lean-c-iot-client takes packets of [1 KB](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md) unless its application is built for more.
+- **What services really need is small.** lean-c-iot-client takes packets of [1 KB](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-guide.md) unless its application is built for more.
 - **Answers are worse than requests.** It takes only the right `read`, and nothing in the request looks large.
 - **Many small messages are worse than a few large ones.** With eight such batches the node lost a connection to the database, and couldn't give its sign of life for a moment.
 - **The number of connections isn't enough as a limit:** [100 for each service](https-port.md#the-rules), with 64 MB each, were 6 GB.

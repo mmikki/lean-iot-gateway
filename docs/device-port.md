@@ -34,7 +34,7 @@ So the stranger pays nearly nothing, and we pay for a signature. With the gatewa
 | **`HANDSHAKES=300`** | All that were let in | 1 ms | 4 ms | **8.0 s** | 8.6 s |
 
 - **The connected devices were safe with `HANDSHAKES`.**
-- **New devices paid for it.** They stood in one line with the stranger's connections. lean-c-iot-client [gives up a handshake after 10 seconds](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/include/iotc/iotc_config.h),
+- **New devices paid for it.** They stood in one line with the stranger's connections. lean-c-iot-client [gives up a handshake after 10 seconds](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/include/iotc/iotc_config.h),
   so with a real network in between, many wouldn't have got in at all. Only 5 new devices were tried here.
 
 ## What it does now

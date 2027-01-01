@@ -1,12 +1,12 @@
 # What lean-c-iot-client needs from this gateway
 
-**A draft, of 31 December 2026,** for client **0.11.0**. It lists what the client needs from a server, what the
+**A draft, of 1 January 2027,** for client **0.12.0**. It lists what the client needs from a server, what the
 gateway does today, and which test must prove it. The gateway began as the proof of concept's
 (`mqtt-server-poc`, commit `cf1cd0a`, which isn't public), unchanged.
 
-**Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md),
-[requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/requirements.md) (names such as CONN-9),
-[interoperability notes](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-interop.md) and its code. If they
+**Sources:** the client's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-guide.md),
+[requirements](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/requirements.md) (names such as CONN-9),
+[interoperability notes](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-interop.md) and its code. If they
 disagree with this page, they are right.
 
 ## In short
@@ -33,7 +33,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 
 | Today | What is known about the gateway |
 |---|---|
-| **Real client** | Seen with the real client: with 0.11.0 on 31 December 2026 in the scenarios of `scripts/check.sh`, and what they leave out, such as a refused certificate, with 0.6.0 on 26 December |
+| **Real client** | Seen with the real client: with 0.12.0 on 1 January 2027 in the scenarios of `scripts/check.sh`, and what they leave out, such as a refused certificate, with 0.6.0 on 26 December |
 | **Tested** | It has an automatic test, with another client |
 | **In code** | The code does it, or should. No test |
 | **Partly**, **missing** | As it says |
@@ -83,7 +83,7 @@ report, answered a command, and backed off as it should when it was blocked and 
 | M4 | **QoS 1 up:** PUBACK only once the message is stored | Must | Real client | C, A |
 | M5 | A kept session may be asked for, and the answer is always "no session". The client then subscribes again, and sends its unacknowledged messages again (MQTT-6), since release 0.8.0 only after `stored` (REG-8). With a clean session, it reports them as lost | Must | Real client: two replies under way are sent again. With a clean session it reports them as perhaps lost, and goes on | C, A |
 | M6 | QoS 1 subscriptions are granted QoS 0. The client accepts that | Must | Real client | C, A |
-| M7 | The keep-alive the client asks for, at most 20 minutes. Silence for 1.5 times that ends the connection (0x8D) | Must | Tested | C |
+| M7 | The keep-alive the client asks for, at most 20 minutes. The gateway only ever shortens it, and since release 0.12.0 the client takes nothing else (CONN-2). Silence for 1.5 times that ends the connection (0x8D) | Must | Tested | C |
 | M8 | **When overloaded, no final answer to a message.** 0x97 loses it. Hold back the PUBACK and read less, or end the connection with "server busy" (0x89), after which the client soon tries again | Must | It stops reading while its buffer is full ([how](#decided)): tested. Real client: the database takes nothing for a minute, and nothing is lost, also when another device has filled the buffer | U, C, A |
 | M9 | A shutdown or a lost node says 0x8B where it can, so devices return at their normal pace | Must | Tested | C, A |
 | M10 | A newer connection of the same device ends the older one (0x8E), also on another node | Must | Tested | C, A |
@@ -107,7 +107,7 @@ The client talks to a back end *through* the gateway. The gateway must carry all
 | B5 | **Different authority** for sending configuration, sending maintenance and releasing a device. So authentication, with separate rights for each: [the design](security.md#who-may-do-what) | Must | Tested: eleven rights, a token for each caller ([how](running.md#3-the-tokens)) | U, C |
 | B6 | Firmware in pieces: about 20 questions a second from each device, 512 bytes each (`fw/get`). They needn't be stored | Should | The client's real firmware, on an emulated board, also while it is held. They wait in [a table of their own](firmware.md) | U, C, A |
 | B7 | What monitoring needs: refused publishes, taken-over connections, frequent reconnects, for each device (CLOUD-6) | Should | Devices that send too much or connect again and again: an alarm for each, tested ([how](limits.md)). Refused publishes: totals only, for each node | C |
-| B8 | A limit on how many commands and orders each service sends, to one device and to all of them. New in client 0.10.0's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md). On changes of the configuration too, which we decided ourselves: for those, that guide asks for a limit for each device and domain only | Must | Tested ([how](limits.md#when-a-service-sends-too-much)), with an alarm that names the service. Real client, flooded with changes: it says so, and the right one arrives by itself. A limit for each user is the service's own work | U, C, A |
+| B8 | A limit on how many commands and orders each service sends, to one device and to all of them. New in client 0.10.0's [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-guide.md). On changes of the configuration too: the guide asks for that since release 0.12.0 | Must | Tested ([how](limits.md#when-a-service-sends-too-much)), with an alarm that names the service. Real client, flooded with changes: it says so, and the right one arrives by itself. A limit for each user is the service's own work | U, C, A |
 
 ## What the back end must do itself
 
@@ -126,7 +126,7 @@ a whole one, and a [list of these duties](https://github.com/mmikki/lean-iot-clo
 
 ## The first milestone's test
 
-**Passed on 26 December 2026** with client 0.6.0, and on 31 December with 0.11.0: [tests/milestone.py](../tests/milestone.py), run by `scripts/check.sh real-client`. In step 7 the device is
+**Passed on 26 December 2026** with client 0.6.0, on 31 December with 0.11.0, and on 1 January 2027 with 0.12.0: [tests/milestone.py](../tests/milestone.py), run by `scripts/check.sh real-client`. In step 7 the device is
 turned off and on, instead of waiting for those minutes.
 
 One run with the real client, on two gateway nodes, with certificates whose common name and serial number **differ**:
@@ -151,7 +151,7 @@ with its latest code too ([weekly.yml](../.github/workflows/weekly.yml)), and op
   client wait for minutes at its next disconnection. The gateway can't tell an old message from a new one, so this goes for all of them.
   **Since release 0.8.0 the client waits for `stored`,** and nothing is lost this way. What was on its way at the moment of the hold still is.
 - **A limited device may also publish `health`** (26 December 2026), [a report on how it is](health.md). It was this project's addition. The client's
-  [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md) allows it since release 0.7.0, which also sends the report.
+  [cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-guide.md) allows it since release 0.7.0, which also sends the report.
   With a broker set up by the guide of 0.6.0, that report is refused while the device is held. This gateway takes it, [tested with the real client](health.md#11-what-is-next).
 - **The back end reads messages from the database** (26 December 2026), in [a view](messages.md) whose columns stay. The gateway must store each message
   before it acknowledges it anyway, so another interface would cost more and save nothing. It ties the back end to PostgreSQL.
