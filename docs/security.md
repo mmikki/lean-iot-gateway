@@ -5,7 +5,7 @@ system and not only in the gateway. [What is built](#what-is-built-and-what-isnt
 
 **For** whoever builds, deploys or reviews a system with this gateway. The device's side is
 [lean-c-iot-client](https://github.com/mmikki/lean-c-iot-client)'s, and its
-[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/cloud-guide.md) is where the rules here come from.
+[cloud guide](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/cloud-guide.md) is where the rules here come from.
 
 ## In short
 

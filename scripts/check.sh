@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 image=localhost/lean-iot-gateway
-client=29cc7bd2e3b7ad89dcd141e5b7611a8cca66d9b36b21c408e321a16677f4b5c2   # lean-c-iot-client 0.11.0. docs/compatibility.md is for this one
+client=3c474cc6f87e0349bda5459cb024acda330971d5723a7851af768c660b6ec939   # lean-c-iot-client 0.12.0. docs/compatibility.md is for this one
 if [ "${CLIENT:-}" ]; then     # always by its commit: an image made of an older `main` isn't taken for the new one
     [[ $CLIENT =~ ^[0-9a-f]{64}$ ]] && client=$CLIENT ||
         client=$(git ls-remote https://github.com/mmikki/lean-c-iot-client "refs/heads/$CLIENT" "refs/tags/$CLIENT" "refs/tags/$CLIENT^{}" | cut -f 1 | tail -n 1)

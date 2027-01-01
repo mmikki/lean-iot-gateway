@@ -13,7 +13,7 @@
 ## What a device asks
 
 lean-c-iot-client's reference firmware reads an update over its MQTT connection, one piece at a time
-([its design](https://github.com/mmikki/lean-c-iot-client/blob/v0.11.0/docs/api-design.md), section 40.4). Its Linux application uses HTTPS instead, and never asks the gateway.
+([its design](https://github.com/mmikki/lean-c-iot-client/blob/v0.12.0/docs/api-design.md), section 40.4). Its Linux application uses HTTPS instead, and never asks the gateway.
 
 ```text
 d2c/{serial}/fw/get               {"version":"1.3.0","place":"B","at":65536,"len":512}
@@ -148,7 +148,7 @@ It isn't part of the gateway. lean-iot-cloud-demo has one to copy (`piece()` in
 
 **With the real firmware,** of client 0.7.0, on an emulated board, on 28 December 2026: while it was held, it read 214 KB with 419 questions, started the new version on trial, and was
 sure of it 15 seconds after the order. Then it was released and took another version, while the service was away for 9 seconds. It asked again by itself, and lost nothing.
-With client 0.8.0 it passed again the next day, and with 0.11.0 on 31 December.
+With client 0.8.0 it passed again the next day, with 0.11.0 on 31 December, and with 0.12.0 on 1 January 2027.
 **Not tried:** a real board, a mobile network, and many real devices at once.
 
 ## Decided
