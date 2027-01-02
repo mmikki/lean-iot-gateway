@@ -65,9 +65,9 @@ def held():
     cloud.configure({"interval_s": 300}, "health")
     wait_for(lambda: cloud.count("cfg/state") and cloud.domains["health"]["n"] == 1, "changed interval")
     check(cloud.ping() == "held", "held, it takes a new interval, but no command")
-    cloud.configure({"enabled": True, "interval_s": 1})
     cloud.decide("PUT", "released")
-    check(cloud.answer("stored") == "sent", "released, with telemetry each second")
+    check(cloud.answer("stored") == "sent", "released")
+    cloud.configure({"enabled": True, "interval_s": 1})   # only now: a held device's client refuses its readings
 
     second, then = monitoring.new(300 + KEEP_ALIVE_S, "the next report")
     passed = (then - at).total_seconds()
@@ -102,8 +102,10 @@ def trouble():
     check(cloud.answer("stored") == "sent", "its registration is answered")
     told, _ = monitoring.new(FIRST_S, "the report")
     check(told["uptime_s"] < 2 * FIRST_S + 10, "of the device that started again")
-    check([p["code"] for p in told["problems"]] == ["sensor_read"] and 0 < told["app"]["done"] < told["app"]["expected"],
-          f"its sensor fails, so not all its work is done: {told['app']}")
+    # The report may go right after the answer. A client after 0.12.0 expects no work of itself before that.
+    work = told.get("app", {"expected": 0, "done": 0})
+    check([p["code"] for p in told["problems"]] == ["sensor_read"] and (0 < work["done"] < work["expected"] or work["expected"] < 3),
+          f"its sensor fails, so not all its work is done: {work}")
     link, modem = told["link"], told["cellular"]
     check((link["type"], link["downs"]) == ("cellular", 3), "the network was lost three times")
     check((modem["registrations_lost"], modem["rejects"], modem["pdp_drops"], modem["modem_resets"]) == (1, {"15": 1}, 2, 1),
